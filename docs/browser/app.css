@@ -249,18 +249,20 @@ button { color: inherit; }
 .view-list .remove:hover { color: var(--error); }
 @media (hover: none) { .view-list .remove { opacity: 1; } }
 
-/* Tucked up under the field it explains. After a button or a group of them
-   there is no such gap to close, so the pull-up is cancelled. */
-.field-help { margin: -6px 0 0; color: var(--faint); font-size: 11px; line-height: 1.45; }
-.primary-button + .field-help,
-.secondary-button + .field-help,
-.split-actions + .field-help,
-.gesture-list + .field-help { margin-top: 8px; }
+/* An ordinary gap above help text, whatever comes before it. Only directly
+   under an input or select is it tucked up, into the space those leave below
+   themselves for the next field - pulling it up anywhere else lands it on
+   whatever is above. */
+.field-help { margin: 6px 0 0; color: var(--faint); font-size: 11px; line-height: 1.45; }
+input + .field-help,
+select + .field-help { margin-top: -6px; }
 .side-panel .option-check { display: flex; align-items: center; gap: 7px; margin: 0 0 8px; color: var(--text); font-size: 12px; cursor: pointer; }
 .side-panel .option-check input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
 .channel-controls { display: grid; gap: 12px; }
 .channel-control { padding: 0; }
-.channel-heading { display: flex; align-items: center; gap: 7px; margin-bottom: 4px; color: var(--text); font-size: 12px; }
+/* Qualified with .side-panel: the heading is a <label>, and the plain
+   `.side-panel label` rule would otherwise make it a block, dropping the gap. */
+.side-panel .channel-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; color: var(--text); font-size: 12px; cursor: pointer; }
 .channel-heading input { flex: 0 0 auto; }
 .channel-contrast-line { display: grid; grid-template-columns: 52px minmax(70px, 1fr) 52px; align-items: center; gap: 8px; }
 .channel-contrast-line > input[type="text"] { min-height: 24px !important; height: 24px; margin: 0 !important; padding: 2px 4px !important; text-align: center; font-size: 11px !important; font-variant-numeric: tabular-nums; }
@@ -315,7 +317,6 @@ button { color: inherit; }
 .registration-scope { margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--line); }
 .registration-scope > .option-check { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; }
 .registration-scope > .option-check input { flex: 0 0 auto; }
-.registration-scope > .field-help { margin-top: 4px; }
 .pair-determination > .option-check { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; }
 .pair-determination > .option-check input { flex: 0 0 auto; }
 .indented-option { margin: 0 0 12px 21px; }
@@ -347,7 +348,6 @@ fieldset legend { margin: 0 0 8px; padding: 0; color: var(--text); font-size: 12
 .scope-channels input, .scope-modes input { width: 13px; height: 13px; margin: 0; accent-color: var(--accent); }
 .scope-modes { margin-bottom: 6px; }
 .scope-block.disabled { opacity: 0.45; pointer-events: none; }
-.scope-block .field-help { margin-top: 4px; }
 kbd { padding: 0 4px; border: 1px solid var(--line-strong); border-radius: 3px; color: var(--muted); background: transparent; font-family: var(--mono); font-size: 10.5px; }
 .field-help.warning { color: var(--warning); }
 .field-help.warning[hidden] { display: none; }
@@ -368,7 +368,6 @@ kbd { padding: 0 4px; border: 1px solid var(--line-strong); border-radius: 3px; 
 .secondary-button:disabled { opacity: 0.45; cursor: not-allowed; }
 .operation-panel > .primary-button { margin-top: 16px; }
 .split-actions { display: grid; grid-template-columns: 1fr 1.25fr; gap: 6px; margin-top: 16px; }
-.split-actions + .field-help { margin-top: 8px; }
 
 .app-dialog { width: min(600px, calc(100vw - 32px)); max-height: min(680px, calc(100vh - 32px)); padding: 0; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 6px; color: var(--text); background: var(--panel); box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5); }
 .app-dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
