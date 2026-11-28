@@ -44,7 +44,6 @@
         <svg class="logo" aria-hidden="true"><use href="#mvs-logo" /></svg>
         <div>
           <h1>multiview-stitcher</h1>
-          <p>Registration &amp; Fusion in the browser (OME-Zarr)</p>
         </div>
       </div>
 
@@ -81,7 +80,6 @@
       <aside id="data-panel" class="side-panel" aria-label="Data and display controls">
         <div class="panel-heading">
           <div>
-            <span class="eyebrow">Workspace</span>
             <h2>Data &amp; display</h2>
           </div>
         </div>
@@ -153,7 +151,6 @@
       <section id="viewer-shell" aria-label="Image viewer">
         <div id="viewer" aria-label="Neuroglancer viewer"></div>
         <div id="viewer-empty" class="viewer-empty">
-          <div class="viewer-empty-icon" aria-hidden="true"></div>
           <h2>No image data loaded</h2>
           <p>Drop an OME-Zarr folder in the data panel to begin.</p>
         </div>
@@ -162,7 +159,6 @@
       <aside id="operations-panel" class="side-panel" aria-label="Data operations">
         <div class="panel-heading">
           <div>
-            <span class="eyebrow">Processing</span>
             <h2>Operations</h2>
           </div>
         </div>
@@ -174,13 +170,7 @@
         </div>
 
         <section id="placement-panel" class="operation-panel" role="tabpanel" aria-labelledby="placement-tab">
-          <div class="operation-intro">
-            <span class="step-icon">01</span>
-            <div>
-              <h3>Interactive tile placement</h3>
-              <p>Create an editable copy of the displayed coordinate system.</p>
-            </div>
-          </div>
+          <p class="operation-intro">Create an editable copy of the displayed coordinate system.</p>
           <label for="placement-transform-name">New transform name</label>
           <input id="placement-transform-name" type="text" value="manual" placeholder="manual" />
           <button class="primary-button" type="button" data-action="new-transform" disabled>
@@ -260,13 +250,7 @@
         </section>
 
         <section id="registration-panel" class="operation-panel" role="tabpanel" aria-labelledby="registration-tab" hidden>
-          <div class="operation-intro">
-            <span class="step-icon">02</span>
-            <div>
-              <h3>Registration</h3>
-              <p>Align all loaded views from the displayed coordinate system.</p>
-            </div>
-          </div>
+          <p class="operation-intro">Align all loaded views from the displayed coordinate system.</p>
 
           <div class="tabs sub-tabs" role="tablist" aria-label="Registration options">
             <button role="tab" aria-selected="true" aria-controls="registration-common" data-subtab="registration-common">Common</button>
@@ -430,13 +414,7 @@
         </section>
 
         <section id="fusion-panel" class="operation-panel" role="tabpanel" aria-labelledby="fusion-tab" hidden>
-          <div class="operation-intro">
-            <span class="step-icon">03</span>
-            <div>
-              <h3>Fusion</h3>
-              <p>Combine the views in the displayed coordinate system.</p>
-            </div>
-          </div>
+          <p class="operation-intro">Combine the views in the displayed coordinate system.</p>
 
           <div class="tabs sub-tabs" role="tablist" aria-label="Fusion options">
             <button role="tab" aria-selected="true" data-subtab="fusion-common">Common</button>
@@ -479,7 +457,7 @@
 
     <dialog id="log-dialog" class="app-dialog">
       <div class="dialog-header">
-        <div><span class="eyebrow">Diagnostics</span><h2>Activity log</h2></div>
+        <h2>Activity log</h2>
         <button class="icon-button" type="button" data-close-dialog aria-label="Close log">&times;</button>
       </div>
       <div id="log" class="log"></div>
@@ -489,7 +467,7 @@
     <dialog id="czi-scene-dialog" class="app-dialog scene-dialog" aria-labelledby="czi-scene-file">
       <form method="dialog">
         <div class="dialog-header">
-          <div><span class="eyebrow">Choose scenes</span><h2 id="czi-scene-file"></h2></div>
+          <h2 id="czi-scene-file"></h2>
           <button class="icon-button" type="button" data-close-dialog aria-label="Cancel">&times;</button>
         </div>
         <div class="scene-content">
@@ -506,7 +484,7 @@
 
     <dialog id="about-dialog" class="app-dialog about-dialog">
       <div class="dialog-header">
-        <div><span class="eyebrow">About</span><h2>multiview-stitcher</h2></div>
+        <h2>multiview-stitcher</h2>
         <button class="icon-button" type="button" data-close-dialog aria-label="Close about dialog">&times;</button>
       </div>
       <div class="about-content">
@@ -520,13 +498,13 @@
 
     <dialog id="viewer-help-dialog" class="app-dialog help-dialog">
       <div class="dialog-header">
-        <div><span class="eyebrow">Viewer controls</span><h2>Navigate the image</h2></div>
+        <h2>Navigate the image</h2>
         <button class="icon-button" type="button" data-close-dialog aria-label="Close viewer help">&times;</button>
       </div>
       <div class="help-content">
-        <div><span class="help-icon">+</span><div><strong>Zoom in or out</strong><p>Hold <kbd>Ctrl</kbd> and scroll the mouse wheel, or pinch on a trackpad over the viewer.</p></div></div>
-        <div><span class="help-icon">&#8596;</span><div><strong>Pan across the image</strong><p>Click and drag inside a view to move through the data.</p></div></div>
-        <div><span class="help-icon">&#9633;</span><div><strong>Point at a tile</strong><p>The tile under the pointer is outlined here and highlighted in the views list. Click to select it, <kbd>Ctrl</kbd>+click (&#8984; on macOS) to add or remove it from a selection.</p></div></div>
+        <div><strong>Zoom in or out</strong><p>Hold <kbd>Ctrl</kbd> and scroll the mouse wheel, or pinch on a trackpad over the viewer.</p></div>
+        <div><strong>Pan across the image</strong><p>Click and drag inside a view to move through the data.</p></div>
+        <div><strong>Point at a tile</strong><p>The tile under the pointer is outlined here and highlighted in the views list. Click to select it, <kbd>Ctrl</kbd>+click (&#8984; on macOS) to add or remove it from a selection.</p></div>
       </div>
     </dialog>
 
