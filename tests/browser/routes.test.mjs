@@ -632,7 +632,7 @@ test("the browser chrome exposes the complete responsive workflow", () => {
     /id="worker-count"[^>]*type="number"[^>]*value="3"/,
   );
   assert.match(html, /href="https:\/\/github\.com\/multiview-stitcher\/multiview-stitcher"/);
-  assert.match(html, /Registration &amp; Fusion in the browser \(OME-Zarr\)/);
+  assert.match(html, /<h1>multiview-stitcher<\/h1>/);
   assert.match(html, /Hold <kbd>Ctrl<\/kbd> and scroll/);
   assert.match(html, /Maximum angle \(degrees\)/);
   assert.match(html, /id="registration-max-angle"[^>]*step="1"/);
