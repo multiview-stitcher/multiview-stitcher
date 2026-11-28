@@ -368,6 +368,8 @@ kbd { padding: 0 4px; border: 1px solid var(--line-strong); border-radius: 3px; 
 .secondary-button:disabled { opacity: 0.45; cursor: not-allowed; }
 .operation-panel > .primary-button { margin-top: 16px; }
 .split-actions { display: grid; grid-template-columns: 1fr 1.25fr; gap: 6px; margin-top: 16px; }
+.output-name-label { margin-top: 14px !important; }
+.side-panel #output-name { margin-bottom: 0; }
 
 .app-dialog { width: min(600px, calc(100vw - 32px)); max-height: min(680px, calc(100vh - 32px)); padding: 0; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 6px; color: var(--text); background: var(--panel); box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5); }
 .app-dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
