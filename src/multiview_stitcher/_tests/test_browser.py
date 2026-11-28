@@ -1643,6 +1643,23 @@ def test_neuroglancer_state_includes_preview_layer(tiles_on_disk):
     assert preview["route"] in state["layers"][-1]["source"]["url"]
 
 
+def test_preview_layer_takes_the_name_the_page_gives_it(tiles_on_disk):
+    session = Session()
+    session.load(tiles_on_disk)
+    preview = session.fuse_preview(FusionOptions())
+
+    state = session.neuroglancer_state(
+        transform_key=si_utils.DEFAULT_TRANSFORM_KEY,
+        preview_route=preview["route"],
+        preview_name="run 2.ome.zarr",
+    )
+
+    names = [layer["name"] for layer in state["layers"]]
+    assert "run 2.ome.zarr" in names
+    assert "fused" not in names
+    assert state["layers"][-1]["name"] == "run 2.ome.zarr"
+
+
 def test_multichannel_preview_exposes_every_channel_and_inherits_display():
     session = Session()
     session.load(example_data.example_sources("tiles-2d-2c")[:1])

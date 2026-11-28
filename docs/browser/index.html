@@ -446,11 +446,13 @@
               <p class="field-help">Pixels per output chunk; leave blank to choose automatically.</p>
             </fieldset>
           </div>
+          <label class="output-name-label" for="output-name">Output name</label>
+          <input id="output-name" type="text" value="fused.ome.zarr" spellcheck="false" autocomplete="off">
           <div class="split-actions">
             <button class="secondary-button" type="button" data-action="fuse-preview" disabled>Fuse preview</button>
             <button class="primary-button" type="button" data-action="fuse-disk" disabled>Fuse to OME-Zarr</button>
           </div>
-          <p class="field-help">Preview chunks are computed lazily as you navigate.</p>
+          <p class="field-help">Preview chunks are computed lazily as you navigate. For OME-Zarr, you'll pick the folder to save into next.</p>
         </section>
       </aside>
     </main>

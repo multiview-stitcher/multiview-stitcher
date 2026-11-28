@@ -163,6 +163,7 @@ _APP_SOURCES = (
     "highlight.js",
     "index.html",
     "jobs.js",
+    "output.js",
     "placement.js",
     "py-runtime.js",
     "routes.js",

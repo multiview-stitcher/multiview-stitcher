@@ -249,6 +249,7 @@ class WorkerRuntime:
             serve_views=payload.get("serve_views", "auto"),
             include_views=payload.get("include_views", True),
             preview_route=payload.get("preview_route"),
+            preview_name=payload.get("preview_name"),
             channel_coord=payload.get("channel_coord"),
             contrast_limits=payload.get("contrast_limits"),
             layout=payload.get("layout"),

@@ -35,10 +35,15 @@
   function parseFilePath(path) {
     const separator = path.indexOf("/");
     if (separator <= 0) return null;
-    return {
-      mount: path.slice(0, separator),
-      path: path.slice(separator + 1),
-    };
+    // Request paths arrive percent-encoded: a file named "my tile.ome.zarr"
+    // is requested as "my%20tile.ome.zarr", and must be looked up by its name.
+    let rest = path.slice(separator + 1);
+    try {
+      rest = decodeURIComponent(rest);
+    } catch (error) {
+      /* not valid percent-encoding: take the path as it is */
+    }
+    return { mount: path.slice(0, separator), path: rest };
   }
 
   /**

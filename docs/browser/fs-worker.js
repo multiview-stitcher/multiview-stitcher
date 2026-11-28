@@ -104,6 +104,41 @@ async function removeEntry(id, path) {
   mount.dirCache.clear();
 }
 
+/** Is there a file or a directory at `path`? Never creates anything. */
+async function entryExists(id, path) {
+  const mount = mountFor(id);
+  const segments = path.split("/").filter(Boolean);
+  if (!segments.length) return true;
+
+  const name = segments.pop();
+
+  let directory = mount.handle;
+  try {
+    for (const segment of segments) {
+      directory = await directory.getDirectoryHandle(segment);
+    }
+  } catch (error) {
+    if (error && (error.name === "NotFoundError" || error.name === "TypeMismatchError")) {
+      return false;
+    }
+    throw error;
+  }
+
+  for (const lookup of ["getDirectoryHandle", "getFileHandle"]) {
+    try {
+      await directory[lookup](name);
+      return true;
+    } catch (error) {
+      // TypeMismatchError: an entry is there, just of the other kind - which
+      // the second lookup confirms.
+      if (!error || (error.name !== "NotFoundError" && error.name !== "TypeMismatchError")) {
+        throw error;
+      }
+    }
+  }
+  return false;
+}
+
 async function readFile(id, path) {
   const mount = mountFor(id);
   const segments = path.split("/").filter(Boolean);
@@ -214,6 +249,11 @@ self.onmessage = async (event) => {
     if (type === "write") {
       await writeFile(event.data.mount, event.data.path, event.data.data);
       reply({ ok: true });
+      return;
+    }
+
+    if (type === "exists") {
+      reply({ ok: true, exists: await entryExists(event.data.mount, event.data.path) });
       return;
     }
 
