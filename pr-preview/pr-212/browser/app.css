@@ -1,0 +1,446 @@
+/*
+ * Neutral, low-contrast chrome around the viewer: greys for everything, and a
+ * single muted accent kept for what is selected, focused or in progress. The
+ * image data is the only thing on screen that should draw the eye.
+ */
+:root {
+  color-scheme: dark;
+  --bg: #0e0e0e;
+  --panel: #1a1a1a;
+  --panel-raised: #262626;
+  --panel-soft: #111111;
+  --hover: rgba(255, 255, 255, 0.07);
+  --line: #333333;
+  --line-strong: #4a4a4a;
+  --text: #f2f2f2;
+  --muted: #c2c2c2;
+  --faint: #969696;
+  --accent: #9dbbe0;
+  --accent-bright: #c4d6ec;
+  --accent-soft: rgba(157, 187, 224, 0.18);
+  --warning: #e6c27a;
+  --error: #f0958b;
+  --left-sidebar: 296px;
+  --right-sidebar: 316px;
+  --header: 48px;
+  --radius: 4px;
+  --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+* { box-sizing: border-box; }
+
+html,
+body { height: 100%; margin: 0; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.45 var(--font);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select { font: inherit; }
+
+button { color: inherit; }
+
+:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
+/*
+ * Laid out with flex rather than as three columns with fixed minimum widths.
+ *
+ * Those minimums could not be given up, so a window narrower than their sum
+ * did not shrink the header - it overflowed, and the progress bar was drawn
+ * across the logo on one side and the buttons on the other. Here the two ends
+ * keep the width their contents need and the status area takes whatever is
+ * left over, down to nothing.
+ */
+.app-header {
+  min-height: var(--header);
+  flex: 0 0 var(--header);
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  z-index: 10;
+}
+
+/* Kept at its natural width: the status area beside it is the one that gives,
+   and a shrinking brand only turns the title into two lines or an ellipsis. */
+.brand { flex: 0 0 auto; display: flex; align-items: center; gap: 9px; min-width: 0; overflow: hidden; }
+
+/* The <symbol> the logos reference is never drawn where it is declared. */
+.logo-defs { display: none; }
+/* Drawn in the surrounding text colour, so black and white whichever way the
+   desktop is themed. */
+.logo { color: var(--text); }
+.brand .logo { width: 26px; height: 26px; flex: 0 0 auto; }
+.brand h1 { margin: 0; font-size: 13px; line-height: 1.2; font-weight: 600; white-space: nowrap; }
+
+.status-area { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; justify-content: center; }
+#status {
+  color: var(--faint);
+  font-size: 12px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#status.busy { color: var(--muted); }
+#inactive {
+  color: var(--warning);
+  border: 1px solid currentColor;
+  border-radius: var(--radius);
+  padding: 2px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+#progress { width: 100%; max-width: 440px; min-width: 0; }
+.progress-copy { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 4px; color: var(--muted); font-size: 11px; }
+/* The label carries what the units are made of, so it is the part that gives
+   way when there is no room for it. */
+#progress-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#progress-percent { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.track { height: 2px; overflow: hidden; border-radius: 1px; background: var(--line-strong); }
+#progress-bar { width: 0; height: 100%; background: var(--accent); transition: width 180ms ease-out; }
+
+.header-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; }
+.quiet-button,
+.text-button,
+.icon-button {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.quiet-button { padding: 5px 9px; border-radius: var(--radius); color: var(--muted); font-size: 12px; }
+.quiet-button:hover { color: var(--text); background: var(--hover); }
+.github-link { display: inline-flex; align-items: center; gap: 5px; text-decoration: none; }
+.github-link svg { width: 14px; height: 14px; fill: currentColor; }
+.badge { margin-left: 3px; padding: 0 5px; border-radius: 8px; color: var(--text); background: var(--line-strong); font-size: 11px; font-variant-numeric: tabular-nums; }
+.viewer-help-short,
+.about-short { display: none; }
+.worker-control { display: flex; align-items: center; gap: 6px; padding: 0 9px; color: var(--muted); font-size: 12px; }
+.worker-control input { width: 40px; height: 26px; padding: 2px 4px; border: 1px solid var(--line-strong); border-radius: var(--radius); outline: none; color: var(--text); background: var(--panel-soft); text-align: center; }
+.worker-control input:focus { border-color: var(--accent); }
+.worker-control input:disabled { opacity: 0.45; }
+
+.workspace {
+  min-height: 0;
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: var(--left-sidebar) minmax(0, 1fr) var(--right-sidebar);
+  grid-template-areas: "data viewer operations";
+}
+
+.side-panel { min-width: 0; overflow-y: auto; background: var(--panel); scrollbar-color: var(--line-strong) transparent; scrollbar-width: thin; }
+#data-panel { grid-area: data; border-right: 1px solid var(--line); }
+#operations-panel { grid-area: operations; border-left: 1px solid var(--line); }
+
+.panel-heading { display: flex; align-items: center; padding: 14px 16px 6px; }
+.panel-heading h2,
+.dialog-header h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.panel-heading h2 { color: var(--muted); font-weight: 500; }
+
+.side-panel section { padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.side-panel h3 { margin: 0 0 10px; color: var(--text); font-size: 12px; font-weight: 600; }
+.side-panel label { display: block; margin: 0 0 4px; color: var(--muted); font-size: 12px; }
+
+.side-panel select,
+.side-panel input[type="text"],
+.side-panel input[type="number"] {
+  width: 100%;
+  min-height: 30px;
+  margin: 0 0 12px;
+  padding: 5px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  outline: none;
+  color: var(--text);
+  background: var(--panel-soft);
+  font-size: 12px;
+}
+.side-panel select:focus,
+.side-panel input:focus { border-color: var(--accent); }
+.side-panel select:disabled,
+.side-panel input:disabled,
+.side-panel button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.dropzone {
+  min-height: 112px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+  text-align: center;
+  background: transparent;
+  cursor: pointer;
+  transition: border-color 120ms, background 120ms;
+}
+.dropzone:hover,
+.dropzone:focus-visible,
+.dropzone.dragging { border-color: var(--faint); background: var(--hover); outline: none; }
+.dropzone.dragging { border-color: var(--accent); }
+.dropzone.disabled { opacity: 0.45; pointer-events: none; }
+.drop-icon { width: 20px; height: 20px; margin-bottom: 6px; color: var(--faint); }
+.drop-icon svg { width: 100%; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.dropzone strong { font-size: 12px; font-weight: 500; }
+.dropzone > span { margin-top: 2px; color: var(--faint); font-size: 11px; }
+.dropzone button { margin-top: 10px; padding: 4px 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); color: var(--text); background: transparent; font-size: 12px; cursor: pointer; }
+.dropzone button:hover { background: var(--hover); border-color: var(--faint); }
+/* Wraps rather than squeezing both buttons onto one line on a narrow panel. */
+.drop-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+
+.data-actions { position: relative; display: flex; justify-content: space-between; gap: 10px; margin: 6px 0 14px; }
+.text-button { padding: 2px 0; color: var(--muted); font-size: 12px; }
+.text-button:hover { color: var(--text); }
+.text-button.danger:hover { color: var(--error); }
+.example-picker { position: relative; }
+.example-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; width: max-content; min-width: 200px; padding: 4px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--panel-raised); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35); }
+.example-menu button { display: block; width: 100%; padding: 6px 8px; border: 0; border-radius: 3px; color: var(--text); background: transparent; text-align: left; font-size: 12px; cursor: pointer; }
+.example-menu button:hover,
+.example-menu button:focus-visible { outline: none; background: var(--hover); }
+.section-title-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.section-title-actions { display: flex; align-items: baseline; gap: 10px; }
+.count-label { color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+.empty-state { margin: 0; color: var(--faint); font-size: 12px; }
+
+.view-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+.view-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 5px 6px; border: 1px solid transparent; border-radius: var(--radius); }
+.view-list li.selectable { cursor: pointer; }
+/*
+ * Two strengths, used in the viewer as well as here (see `.mvs-layer-
+ * highlight`) so that a tile and its row are always saying the same thing.
+ *
+ *   - `.highlighted`, the *very subtle* one: this is the layer being pointed
+ *     at. It is applied to a row under the pointer and to the row of a tile
+ *     under the pointer in the viewer, which are the same gesture from either
+ *     side of the window;
+ *   - `.selected`, the *subtle* one: this layer has been picked. Subtle on
+ *     purpose - which tile is selected only decides where a placement drag
+ *     goes when tiles overlap, so it should not read as louder than
+ *     visibility.
+ */
+.view-list li:hover,
+.view-list li.highlighted { background: var(--hover); }
+.view-list li.selected { border-color: var(--accent-soft); background: var(--accent-soft); }
+.view-list li:focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
+/* The fused preview: computed here rather than loaded, so set slightly apart. */
+.view-list li.derived-view { margin-top: 6px; }
+.view-list li.derived-view strong { font-style: italic; }
+.view-list li > div { min-width: 0; }
+.view-list strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 400; }
+.view-list .view-detail { display: block; overflow: hidden; color: var(--faint); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.visibility-toggle { position: relative; width: 14px; height: 14px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.view-list .remove { width: 22px; height: 22px; padding: 0; border: 0; border-radius: var(--radius); color: var(--faint); background: transparent; font-size: 15px; line-height: 1; cursor: pointer; opacity: 0; }
+.view-list li:hover .remove,
+.view-list li:focus-within .remove,
+.view-list .remove:focus-visible { opacity: 1; }
+.view-list .remove:hover { color: var(--error); }
+@media (hover: none) { .view-list .remove { opacity: 1; } }
+
+/* An ordinary gap above help text, whatever comes before it. Only directly
+   under an input or select is it tucked up, into the space those leave below
+   themselves for the next field - pulling it up anywhere else lands it on
+   whatever is above. */
+.field-help { margin: 6px 0 0; color: var(--faint); font-size: 11px; line-height: 1.45; }
+input + .field-help,
+select + .field-help { margin-top: -6px; }
+.side-panel .option-check { display: flex; align-items: center; gap: 7px; margin: 0 0 8px; color: var(--text); font-size: 12px; cursor: pointer; }
+.side-panel .option-check input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
+.channel-controls { display: grid; gap: 12px; }
+.channel-control { padding: 0; }
+/* Qualified with .side-panel: the heading is a <label>, and the plain
+   `.side-panel label` rule would otherwise make it a block, dropping the gap. */
+.side-panel .channel-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; color: var(--text); font-size: 12px; cursor: pointer; }
+.channel-heading input { flex: 0 0 auto; }
+.channel-contrast-line { display: grid; grid-template-columns: 52px minmax(70px, 1fr) 52px; align-items: center; gap: 8px; }
+.channel-contrast-line > input[type="text"] { min-height: 24px !important; height: 24px; margin: 0 !important; padding: 2px 4px !important; text-align: center; font-size: 11px !important; font-variant-numeric: tabular-nums; }
+.channel-contrast-line > input[type="text"]::placeholder { color: var(--faint); }
+.dual-range { --low: 0%; --high: 100%; position: relative; height: 24px; margin: 0 1px; }
+.dual-range-track { position: absolute; top: 11px; right: 0; left: 0; height: 2px; border-radius: 1px; background: linear-gradient(to right, var(--line-strong) 0 var(--low), var(--accent) var(--low) var(--high), var(--line-strong) var(--high) 100%); }
+.dual-range input[type="range"] { position: absolute; inset: 0; width: 100%; height: 24px; margin: 0; padding: 0; border: 0; background: transparent; appearance: none; pointer-events: none; }
+.dual-range input[type="range"]::-webkit-slider-runnable-track { height: 2px; background: transparent; }
+.dual-range input[type="range"]::-webkit-slider-thumb { width: 12px; height: 12px; margin-top: -5px; border: 0; border-radius: 50%; background: var(--text); appearance: none; pointer-events: auto; cursor: ew-resize; }
+.dual-range input[type="range"]::-moz-range-track { height: 2px; background: transparent; }
+.dual-range input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: var(--text); pointer-events: auto; cursor: ew-resize; }
+.dual-range input[type="range"]:disabled::-webkit-slider-thumb { cursor: not-allowed; opacity: 0.45; }
+.dual-range input[type="range"]:disabled::-moz-range-thumb { cursor: not-allowed; opacity: 0.45; }
+
+#viewer-shell { grid-area: viewer; position: relative; min-width: 0; min-height: 0; overflow: hidden; background: #000; }
+#viewer { width: 100%; height: 100%; min-height: 0; background: #000; position: relative; }
+.viewer-empty { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; padding: 24px; text-align: center; pointer-events: none; background: var(--bg); }
+.viewer-empty[hidden] { display: none; }
+.viewer-empty h2 { margin: 0; color: var(--muted); font-size: 13px; font-weight: 500; }
+.viewer-empty p { margin: 4px 0 0; color: var(--faint); font-size: 12px; }
+
+/*
+ * Layer outlines, drawn over the cross-sections by `viewer.js`.
+ *
+ * The two strengths are the ones the views list uses, at the same weights and
+ * in the same colours: `.very-subtle` for the layer under the pointer, matching
+ * `.view-list li.highlighted`, and `.subtle` for a selected one, matching
+ * `.view-list li.selected`. Faint on purpose - an outline that competed with
+ * the data would be worse than no outline, since the data is what the user is
+ * lining up.
+ */
+.mvs-layer-highlights { position: absolute; inset: 0; z-index: 5; overflow: visible; pointer-events: none; }
+.mvs-layer-highlight { fill: rgba(255, 255, 255, 0.04); stroke: rgba(255, 255, 255, 0.4); stroke-width: 1; }
+.mvs-layer-highlight.subtle { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+
+.main-tabs { display: flex; gap: 18px; padding: 0 16px; border-bottom: 1px solid var(--line); }
+.tabs button { border: 0; color: var(--muted); background: transparent; cursor: pointer; }
+.main-tabs button { padding: 8px 0 7px; border-bottom: 1px solid transparent; margin-bottom: -1px; font-size: 12px; }
+.tabs button:hover { color: var(--text); }
+.tabs button[aria-selected="true"] { color: var(--text); border-color: var(--text); }
+.operation-panel { padding: 14px 16px !important; border-bottom: 0 !important; }
+.operation-intro { margin: 0 0 16px; color: var(--faint); font-size: 12px; }
+.sub-tabs { display: flex; flex-wrap: wrap; gap: 0 14px; margin: 0 0 14px; border-bottom: 1px solid var(--line); }
+.sub-tabs button { padding: 4px 0 6px; border-bottom: 1px solid transparent; margin-bottom: -1px; font-size: 12px; }
+.subtab-panel { min-height: 118px; }
+.subtab-panel[hidden],
+.operation-panel[hidden] { display: none; }
+/* A panel the selected method does not use, e.g. the graph under stabilization. */
+.subtab-panel[inert] { opacity: 0.5; }
+.registration-stage-panel { min-height: 260px; }
+.nested-tabs { margin-top: -4px; }
+.registration-scope { margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--line); }
+.registration-scope > .option-check { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; }
+.registration-scope > .option-check input { flex: 0 0 auto; }
+.pair-determination > .option-check { display: flex; align-items: center; gap: 7px; margin-bottom: 8px; }
+.pair-determination > .option-check input { flex: 0 0 auto; }
+.indented-option { margin: 0 0 12px 21px; }
+#registration-max-angle-field[hidden] { display: none; }
+.manual-pair-editor { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; margin: 0 0 8px 21px; }
+.manual-pair-editor select { margin-bottom: 0 !important; }
+.manual-pair-editor .secondary-button { grid-column: 1 / -1; min-height: 28px; }
+.pair-list { display: grid; gap: 1px; max-height: 150px; margin: 0 0 8px 21px; overflow-y: auto; }
+.pair-list:empty { display: none; }
+.pair-row { display: flex; align-items: center; justify-content: space-between; gap: 7px; padding: 3px 4px 3px 8px; border-radius: var(--radius); color: var(--text); background: var(--hover); font-size: 12px; }
+.pair-row span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pair-row .remove-pair { flex: 0 0 auto; width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--radius); color: var(--faint); background: transparent; font-size: 14px; line-height: 1; cursor: pointer; }
+.pair-row .remove-pair:hover { color: var(--error); }
+
+fieldset { min-width: 0; margin: 0 0 14px; padding: 0; border: 0; }
+fieldset legend { margin: 0 0 8px; padding: 0; color: var(--text); font-size: 12px; font-weight: 600; }
+#manual-placement-section { margin: 18px 0 0; padding-top: 14px; border-top: 1px solid var(--line); }
+.gesture-list { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 4px 10px; margin: 2px 0 0; }
+.gesture-list dt { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.gesture-list dd { margin: 0; color: var(--faint); font-size: 11px; line-height: 1.45; }
+#time-section[hidden] { display: none; }
+#time-slider { width: 100%; height: 20px; margin: 0 0 8px; accent-color: var(--muted); cursor: pointer; }
+.placement-scope { display: grid; gap: 12px; margin-top: 14px; }
+.placement-scope[hidden] { display: none; }
+.scope-label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 4px; color: var(--muted); font-size: 12px; }
+.scope-value { color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+.scope-channels, .scope-modes { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.scope-channels label, .scope-modes label { display: flex; align-items: center; gap: 5px; margin: 0; color: var(--text); font-size: 12px; cursor: pointer; }
+.scope-channels input, .scope-modes input { width: 13px; height: 13px; margin: 0; accent-color: var(--accent); }
+.scope-modes { margin-bottom: 6px; }
+.scope-block.disabled { opacity: 0.45; pointer-events: none; }
+kbd { padding: 0 4px; border: 1px solid var(--line-strong); border-radius: 3px; color: var(--muted); background: transparent; font-family: var(--mono); font-size: 10.5px; }
+.field-help.warning { color: var(--warning); }
+.field-help.warning[hidden] { display: none; }
+.dimension-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.dimension-fields label { text-align: center; font-size: 11px; color: var(--faint); }
+.dimension-fields input { margin-bottom: 6px !important; text-align: center; }
+
+/* Block, not the default inline-block: an inline button sits on a text
+   baseline, and the descender space below it is what let the help text that
+   follows ride up into the button. */
+.primary-button,
+.secondary-button { display: block; width: 100%; min-height: 32px; padding: 5px 10px; border-radius: var(--radius); font-weight: 500; font-size: 12px; cursor: pointer; transition: background 120ms, border-color 120ms; }
+.primary-button { border: 1px solid var(--text); color: #141414; background: var(--text); }
+.primary-button:hover:not(:disabled) { border-color: #fff; background: #fff; }
+.secondary-button { border: 1px solid var(--line-strong); color: var(--text); background: transparent; }
+.secondary-button:hover:not(:disabled) { border-color: var(--faint); background: var(--hover); }
+.primary-button:disabled,
+.secondary-button:disabled { opacity: 0.45; cursor: not-allowed; }
+.operation-panel > .primary-button { margin-top: 16px; }
+.split-actions { display: grid; grid-template-columns: 1fr 1.25fr; gap: 6px; margin-top: 16px; }
+.output-name-label { margin-top: 14px !important; }
+.side-panel #output-name { margin-bottom: 0; }
+
+.app-dialog { width: min(600px, calc(100vw - 32px)); max-height: min(680px, calc(100vh - 32px)); padding: 0; overflow: hidden; border: 1px solid var(--line-strong); border-radius: 6px; color: var(--text); background: var(--panel); box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5); }
+.app-dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
+.dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 10px 10px 16px; border-bottom: 1px solid var(--line); }
+.icon-button { width: 28px; height: 28px; border-radius: var(--radius); color: var(--faint); font-size: 18px; line-height: 1; }
+.icon-button:hover { color: var(--text); background: var(--hover); }
+.log { min-height: 240px; max-height: 55vh; padding: 12px 16px; overflow-y: auto; color: var(--muted); background: var(--panel-soft); font: 11px/1.6 var(--mono); }
+.log-line { overflow-wrap: anywhere; }
+.log-error { color: var(--error); }
+.log-warn { color: var(--warning); }
+.dialog-footer { padding: 10px 16px; border-top: 1px solid var(--line); text-align: right; }
+.dialog-footer button { display: inline-block; width: auto; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.about-dialog { max-width: 440px; }
+.scene-dialog { max-width: 420px; }
+.scene-content { padding: 12px 16px 14px; }
+.scene-summary { margin: 0 0 10px; color: var(--muted); font-size: 12px; }
+.scene-list { display: grid; gap: 1px; max-height: min(320px, 45vh); overflow-y: auto; }
+.scene-row { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; padding: 6px 8px; border-radius: var(--radius); cursor: pointer; }
+.scene-row:hover { background: var(--hover); }
+.scene-row input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
+.scene-all { margin-bottom: 6px; padding-bottom: 8px; border-bottom: 1px solid var(--line); border-radius: 0; }
+.scene-name { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.scene-meta { color: var(--faint); font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.about-content { padding: 22px 24px; text-align: center; }
+.about-content > .logo { width: 48px; height: 48px; }
+.about-content > p { max-width: 340px; margin: 12px auto; color: var(--muted); font-size: 12px; }
+.about-content a { color: var(--text); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 2px; }
+.about-content a:hover { text-decoration-color: currentColor; }
+.built-with { font-size: 11px !important; }
+.privacy-note { display: flex; flex-direction: column; gap: 2px; margin: 18px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); font-size: 12px; }
+.privacy-note strong { font-weight: 500; }
+.privacy-note span { color: var(--muted); font-size: 11px; }
+.runtime-info { color: var(--faint) !important; font-family: var(--mono); font-size: 10.5px !important; }
+.help-dialog { max-width: 420px; }
+.help-content { display: grid; gap: 14px; padding: 16px; }
+.help-content strong { font-size: 12px; font-weight: 500; }
+.help-content p { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+
+@media (max-width: 1120px) {
+  :root { --left-sidebar: 264px; --right-sidebar: 284px; }
+  .app-header { gap: 14px; }
+}
+
+/* Below this the header cannot hold all three side by side and the status area
+   moves to a row of its own, where the progress bar has the full width. */
+@media (max-width: 820px) {
+  body { height: auto; min-height: 100%; overflow: auto; }
+  .app-header { position: sticky; top: 0; min-height: 48px; display: grid; grid-template-columns: 1fr auto; grid-template-areas: "brand actions" "status status"; gap: 4px 10px; padding: 7px 12px; }
+  .brand { grid-area: brand; }
+  .status-area { grid-area: status; min-height: 13px; }
+  #progress { max-width: none; }
+  .header-actions { grid-area: actions; }
+  .workspace { display: grid; grid-template-columns: 1fr; grid-template-areas: "viewer" "data" "operations"; }
+  #viewer-shell { height: 58vh; min-height: 360px; }
+  #data-panel,
+  #operations-panel { border: 0; border-top: 1px solid var(--line); overflow: visible; }
+  .side-panel section { padding-left: 16px; padding-right: 16px; }
+}
+
+@media (max-width: 440px) {
+  .brand > div { flex: 0 0 auto; }
+  .brand h1 { min-width: 120px; white-space: nowrap; }
+  .quiet-button { padding: 5px 6px; }
+  .worker-control { padding: 0 2px; }
+  .worker-control span { display: none; }
+  .viewer-help-label { display: none; }
+  .github-link span { display: none; }
+  .viewer-help-short,
+  .about-short { display: inline; }
+  .about-label { display: none; }
+  #viewer-shell { min-height: 300px; height: 52vh; }
+  .split-actions { grid-template-columns: 1fr; }
+}
