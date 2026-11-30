@@ -1699,6 +1699,9 @@
 methods are selected with <code>fusion.fuse(..., fusion_func=..., weights_func=...)</code>.
 Custom fusion and weight functions are described in the Extension API section.</p>
 <h2 id="fusion-methods">Fusion methods</h2>
+<p>All methods except <code>multi_view_deconvolution</code> fuse views one at a time, which
+keeps memory at about one output chunk (see Extension API). With
+<code>weights_func</code>, all views are fused at once.</p>
 <h3 id="weighted_average_fusion-default"><code>weighted_average_fusion</code> (default)</h3>
 <ul>
 <li>Uses blending weights with optional extra <code>fusion_weights</code>.</li>
