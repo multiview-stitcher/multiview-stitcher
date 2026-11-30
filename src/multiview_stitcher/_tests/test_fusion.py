@@ -1855,7 +1855,7 @@ def test_fuse_to_zarr_matches_chunkwise_lazy_fusion(
     np.testing.assert_array_equal(result, expected)
 
 
-def test_fuse_output_multiscale_mode():
+def test_fuse_output_scale_factors():
     sims = sample_data.generate_tiled_dataset(
         ndim=3, N_t=1, N_c=1, tile_size=64, tiles_x=2, tiles_y=1, tiles_z=1,
         overlap=8, spacing_z=2,
@@ -1876,29 +1876,29 @@ def test_fuse_output_multiscale_mode():
         for scale_key in msi_utils.get_sorted_scale_keys(msims[0])
     ]
     assert level_spacings() == input_spacings
-    assert level_spacings(output_multiscale_mode="input") == input_spacings
+    assert level_spacings(output_scale_factors="input") == input_spacings
 
     # "auto": levels from the output shape (here too small for a pyramid)
-    assert len(level_spacings(output_multiscale_mode="auto")) == 1
+    assert len(level_spacings(output_scale_factors="auto")) == 1
 
-    # "manual": missing dims keep the spacing of the previous level
-    assert level_spacings(output_level_spacings=[{"y": 2, "x": 2}, {"z": 8}]) == [
+    # list: factors relative to the finest level, missing dims keep the
+    # previous level's factor
+    assert level_spacings(output_scale_factors=[{"y": 4, "x": 4}, 4]) == [
         {"z": 2, "y": 0.5, "x": 0.5},
         {"z": 2, "y": 2, "x": 2},
         {"z": 8, "y": 2, "x": 2},
     ]
     with pytest.raises(ValueError, match="coarser"):
-        level_spacings(output_level_spacings=[{"y": 0.5}])
+        level_spacings(output_scale_factors=[2, 2])
 
-    # sims: single level by default, multiscale with a mode
+    # sims: single level by default, multiscale with output_scale_factors
     assert not msi_utils.is_msim(
         fusion.fuse(sims, transform_key=METADATA_TRANSFORM_KEY)
     )
     fused = fusion.fuse(
-        sims, transform_key=METADATA_TRANSFORM_KEY,
-        output_level_spacings=[{"z": 4, "y": 1, "x": 1}],
+        sims, transform_key=METADATA_TRANSFORM_KEY, output_scale_factors=[2]
     )
     assert msi_utils.get_sorted_scale_keys(fused) == ["scale0", "scale1"]
     with pytest.raises(ValueError, match="requires MultiscaleSpatialImage"):
         fusion.fuse(sims, transform_key=METADATA_TRANSFORM_KEY,
-                    output_multiscale_mode="input")
+                    output_scale_factors="input")

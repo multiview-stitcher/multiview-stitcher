@@ -61,8 +61,7 @@ fused_msim["scale0/image"].data.compute()
 | `output_chunksize` | `None` | Dask chunk size for the output array. Defaults to the input tile chunksize. |
 | `interpolation_order` | `1` | Spline interpolation order used when resampling views (0 = nearest, 1 = linear, 3 = cubic) |
 | `blending_widths` | `None` | Width of the cosine blending zone near tile boundaries, in physical units per dimension |
-| `output_multiscale_mode` | `None` | Resolution levels of a fused `MultiscaleSpatialImage`: `"input"`, `"auto"` or `"manual"` (see below) |
-| `output_level_spacings` | `None` | Spacings of the coarser output levels for `"manual"` mode |
+| `output_scale_factors` | `None` | Resolution levels of a fused `MultiscaleSpatialImage`: `"input"`, `"auto"` or a list of factors (see below) |
 | `output_zarr_url` | `None` | If set, fuse directly to a Zarr store and return a store-backed `SpatialImage` (recommended for large datasets) |
 | `zarr_options` | `None` | Options for Zarr output (see below) |
 | `batch_options` | `None` | Options for parallel batch processing of chunks when `output_zarr_url` is set |
@@ -82,7 +81,7 @@ call.
   lazy fusion returns a fused `MultiscaleSpatialImage`. By default its
   resolution levels follow the input pyramids, and each output level is fused
   from the coarsest input level that is still fine enough for that output
-  spacing (see `output_multiscale_mode` below).
+  spacing (see `output_scale_factors` below).
 - If `output_zarr_url` is set, fusion streams one output image to disk and
     returns a store-backed `SpatialImage`. For `msim` inputs, the input level is
     selected from the requested output spacing, and the returned object remains
@@ -96,20 +95,20 @@ explicitly want to force fusion from one resolution level.
 
 ### Output resolution levels
 
-`output_multiscale_mode` sets the levels of a lazily fused
+`output_scale_factors` sets the levels of a lazily fused
 `MultiscaleSpatialImage`:
 
-| Mode | Output levels |
-|------|---------------|
+| Value | Output levels |
+|-------|---------------|
 | `None` (default) | `"input"` for `msim` inputs (`"auto"` if they have a single level); a single `SpatialImage` for `sim` inputs |
 | `"input"` | Follow the input pyramids, so every output level is fused from a matching input level (fastest) |
 | `"auto"` | Calculated from the output shape and physical spacing: anisotropic dimensions are downsampled until isotropic, then all together |
-| `"manual"` | Given by `output_level_spacings`, the physical spacings of the levels coarser than the finest one, e.g. `[{"y": 2, "x": 2}, {"z": 4, "y": 4, "x": 4}]`. Missing dimensions keep the previous level's spacing |
+| list | Downscale factors of the levels coarser than the finest one, relative to the finest level (not the previous one). Each entry is a number for all spatial dimensions or a dict per dimension, e.g. `[2, 4, {"z": 4, "y": 8, "x": 8}]`. Missing dimensions keep the previous level's factor |
 
-`"auto"` and `"manual"` also work for `sim` inputs and then return a
-`MultiscaleSpatialImage` fused from the full-resolution inputs. The modes are
-not supported with `output_zarr_url`, whose OME-Zarr pyramid is downsampled
-from the written image.
+A value other than `None` also works for `sim` inputs and then returns a
+`MultiscaleSpatialImage` fused from the full-resolution inputs. It is not
+supported with `output_zarr_url`, whose OME-Zarr pyramid is downsampled from
+the written image.
 
 ---
 
