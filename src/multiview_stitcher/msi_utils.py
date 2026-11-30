@@ -279,13 +279,21 @@ def update_msim_transforms_zarr(msim, path, overwrite=False):
 def calc_resolution_levels(
     spatial_shape,
     downscale_factors_per_spatial_dim=None,
-    min_shape=100
+    min_shape=100,
+    spacing=None,
 ):
     """
     Calculate resolution levels given spatial shape and downscale factors per spatial dimension.
     Returns list of spatial shapes, relative downscale factors and absolute downscale factors.
 
     Note that the highest resolution level (input spatial shape) is included in the output lists.
+
+    Without ``spacing``, each dimension is downscaled as long as it stays
+    larger than ``min_shape``. With ``spacing`` (physical pixel spacing per
+    dimension), each level downscales the dimensions with the finest current
+    spacing, so that anisotropic levels become isotropic first and are then
+    downscaled together (also thin dimensions such as a short z axis). Levels
+    are added as long as the largest dimension stays larger than ``min_shape``.
     """
     sdims = list(spatial_shape.keys())
 
@@ -296,13 +304,20 @@ def calc_resolution_levels(
     res_rel_factors = [{dim: 1 for dim in sdims}]
     res_abs_factors = [{dim: 1 for dim in sdims}]
     while True:
-        new_rel_factors = {
-            dim: downscale_factors_per_spatial_dim[dim]
-            if res_shapes[-1][dim] // downscale_factors_per_spatial_dim[dim]
-            > min_shape
-            else 1
-            for dim in sdims
-        }
+        if spacing is None:
+            new_rel_factors = {
+                dim: downscale_factors_per_spatial_dim[dim]
+                if res_shapes[-1][dim] // downscale_factors_per_spatial_dim[dim]
+                > min_shape
+                else 1
+                for dim in sdims
+            }
+        else:
+            new_rel_factors = _get_isotropic_downscale_factors(
+                res_shapes[-1],
+                {dim: spacing[dim] * res_abs_factors[-1][dim] for dim in sdims},
+                downscale_factors_per_spatial_dim,
+            )
 
         new_abs_factors = {
             dim: res_abs_factors[-1][dim] * new_rel_factors[dim]
@@ -312,6 +327,8 @@ def calc_resolution_levels(
             dim: res_shapes[-1][dim] // new_rel_factors[dim] for dim in sdims
         }
         if not any(new_rel_factors[dim] > 1 for dim in sdims):
+            break
+        if spacing is not None and max(new_shape.values()) <= min_shape:
             break
 
         res_shapes.append(new_shape)
@@ -323,6 +340,28 @@ def calc_resolution_levels(
         )
 
     return res_shapes, res_rel_factors, res_abs_factors
+
+
+def _get_isotropic_downscale_factors(shape, spacing, downscale_factors):
+    """
+    Downscale factors for the next level: downscale the dimensions whose
+    spacing is within sqrt(factor) of the finest spacing, i.e. those for which
+    downscaling brings the spacing closer to (log-)isotropy. Dimensions of
+    size 1 can't be downscaled and are not considered.
+    """
+    candidates = [
+        dim for dim in shape if shape[dim] // downscale_factors[dim] >= 1
+    ]
+    if not candidates:
+        return {dim: 1 for dim in shape}
+    finest = min(spacing[dim] for dim in candidates)
+    return {
+        dim: downscale_factors[dim]
+        if dim in candidates
+        and spacing[dim] <= finest * np.sqrt(downscale_factors[dim])
+        else 1
+        for dim in shape
+    }
 
 
 def get_transforms_from_dataset_as_dict(dataset):
@@ -652,10 +691,12 @@ def get_first_scale_above_target_spacing(msim, target_spacing, dim="y"):
     return scale
 
 
-def get_res_level_from_spacing(msim, spacing: dict) -> int:
+def get_res_level_from_spacing(msim, spacing: dict, rtol: float = 1e-3) -> int:
     """
     Find the highest (coarsest) resolution level whose actual spacing is
-    still lower or equal to the target spacing in every requested dimension.
+    still lower or equal to the target spacing in every requested dimension
+    (up to a relative tolerance ``rtol``, so that spacings rounded in the
+    metadata still match).
 
     Parameters
     ----------
@@ -675,9 +716,11 @@ def get_res_level_from_spacing(msim, spacing: dict) -> int:
 
     best_level = 0
     for i, scale_key in enumerate(sorted_scale_keys):
-        sim = get_sim_from_msim(msim, scale=scale_key)
-        actual_spacing = si_utils.get_spacing_from_sim(sim)
-        if all(actual_spacing[dim] <= spacing[dim] for dim in spacing):
+        # spacing only: no need for the full sim from get_sim_from_msim
+        actual_spacing = si_utils.get_spacing_from_sim(msim[scale_key]["image"])
+        if all(
+            actual_spacing[dim] <= spacing[dim] * (1 + rtol) for dim in spacing
+        ):
             best_level = i
         else:
             break
