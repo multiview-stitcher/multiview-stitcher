@@ -1853,3 +1853,52 @@ def test_fuse_to_zarr_matches_chunkwise_lazy_fusion(
     assert all(result[ns_index].max() > 0 for ns_index in np.ndindex(2, 2))
     assert len({result[ns_index].tobytes() for ns_index in np.ndindex(2, 2)}) == 4
     np.testing.assert_array_equal(result, expected)
+
+
+def test_fuse_output_multiscale_mode():
+    sims = sample_data.generate_tiled_dataset(
+        ndim=3, N_t=1, N_c=1, tile_size=64, tiles_x=2, tiles_y=1, tiles_z=1,
+        overlap=8, spacing_z=2,
+    )
+    # input pyramid also downsampling z: spacings (2, .5, .5), (4, 1, 1), (8, 2, 2)
+    msims = [msi_utils.get_msim_from_sim(sim, scale_factors=[2, 2]) for sim in sims]
+
+    def level_spacings(**kwargs):
+        fused = fusion.fuse(msims, transform_key=METADATA_TRANSFORM_KEY, **kwargs)
+        return [
+            si_utils.get_spacing_from_sim(fused[scale_key]["image"])
+            for scale_key in msi_utils.get_sorted_scale_keys(fused)
+        ]
+
+    # default and "input": the input levels
+    input_spacings = [
+        si_utils.get_spacing_from_sim(msims[0][scale_key]["image"])
+        for scale_key in msi_utils.get_sorted_scale_keys(msims[0])
+    ]
+    assert level_spacings() == input_spacings
+    assert level_spacings(output_multiscale_mode="input") == input_spacings
+
+    # "auto": levels from the output shape (here too small for a pyramid)
+    assert len(level_spacings(output_multiscale_mode="auto")) == 1
+
+    # "manual": missing dims keep the spacing of the previous level
+    assert level_spacings(output_level_spacings=[{"y": 2, "x": 2}, {"z": 8}]) == [
+        {"z": 2, "y": 0.5, "x": 0.5},
+        {"z": 2, "y": 2, "x": 2},
+        {"z": 8, "y": 2, "x": 2},
+    ]
+    with pytest.raises(ValueError, match="coarser"):
+        level_spacings(output_level_spacings=[{"y": 0.5}])
+
+    # sims: single level by default, multiscale with a mode
+    assert not msi_utils.is_msim(
+        fusion.fuse(sims, transform_key=METADATA_TRANSFORM_KEY)
+    )
+    fused = fusion.fuse(
+        sims, transform_key=METADATA_TRANSFORM_KEY,
+        output_level_spacings=[{"z": 4, "y": 1, "x": 1}],
+    )
+    assert msi_utils.get_sorted_scale_keys(fused) == ["scale0", "scale1"]
+    with pytest.raises(ValueError, match="requires MultiscaleSpatialImage"):
+        fusion.fuse(sims, transform_key=METADATA_TRANSFORM_KEY,
+                    output_multiscale_mode="input")

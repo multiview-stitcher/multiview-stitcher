@@ -233,6 +233,19 @@ def test_get_res_level_from_spacing():
     # Requesting spacing between scale0 and scale1 → level 0 (scale1 spacing too large)
     assert msi_utils.get_res_level_from_spacing(msim, {"y": 1.5, "x": 1.5}) == 0
 
+    # Spacings rounded slightly below the level spacing still match
+    assert msi_utils.get_res_level_from_spacing(msim, {"y": 1.9999, "x": 1.9999}) == 1
+
+
+def test_calc_resolution_levels_with_spacing():
+    # Anisotropic: first y and x until isotropic, then all dims (also the short z)
+    _, _, abs_factors = msi_utils.calc_resolution_levels(
+        {"z": 64, "y": 2868, "x": 2868}, spacing={"z": 2, "y": 1, "x": 1}
+    )
+    assert [tuple(f.values()) for f in abs_factors] == [
+        (1, 1, 1), (1, 2, 2), (2, 4, 4), (4, 8, 8), (8, 16, 16)
+    ]
+
 
 def test_get_msim_from_sims_orders_shapes_and_uses_highest_res_transforms():
     # Pass the lower-resolution sim first to check that the helper reorders levels.
