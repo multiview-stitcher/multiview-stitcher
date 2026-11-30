@@ -6,6 +6,10 @@ Custom fusion and weight functions are described in the Extension API section.
 
 ## Fusion methods
 
+All methods except `multi_view_deconvolution` fuse views one at a time, which
+keeps memory at about one output chunk (see Extension API). With
+`weights_func`, all views are fused at once.
+
 ### `weighted_average_fusion` (default)
 
 - Uses blending weights with optional extra `fusion_weights`.

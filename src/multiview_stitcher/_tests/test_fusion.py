@@ -1,4 +1,5 @@
 import contextlib
+import functools
 import itertools
 import os
 import tempfile
@@ -813,7 +814,15 @@ def test_fuse_msims_with_fractional_intrinsic_translation(monkeypatch):
 
 
 
-@pytest.mark.parametrize("fusion_func", [fusion.max_fusion, fusion.first_view_fusion])
+@pytest.mark.parametrize(
+    "fusion_func",
+    [
+        fusion.max_fusion,
+        fusion.first_view_fusion,
+        fusion.weighted_average_fusion,
+        fusion.simple_average_fusion,
+    ],
+)
 @pytest.mark.parametrize("interpolation_order", [0, 1])
 @pytest.mark.parametrize("input_backend", ["dask", "zarr"])
 @pytest.mark.parametrize("output_zarr", [False, True])
@@ -823,6 +832,8 @@ def test_fuse_by_reduction_matches_stacking(
     # Fusion functions with a ``reduce`` attribute fuse views one at a time.
     # This must give the same result as stacking all transformed views, for
     # copied (translated) and resampled (rotated) views, on all fusion paths.
+    # Averages differ in the order of float operations, so the integer output
+    # can differ by 1 where the float result is close to a whole number.
     rng = np.random.default_rng(0)
     angle = np.deg2rad(10)
     affines = [
@@ -860,14 +871,20 @@ def test_fuse_by_reduction_matches_stacking(
             output_zarr_url=str(tmp_path / name) if output_zarr else None,
         ).data.compute()
 
-    def fusion_func_without_reduce(transformed_views):
-        return fusion_func(transformed_views)
+    # same function and signature, but without the reduce attribute
+    fusion_func_without_reduce = functools.partial(fusion_func)
 
     fused = fuse(fusion_func, "reduced.zarr")
     expected = fuse(fusion_func_without_reduce, "stacked.zarr")
 
     assert fused.max() > 0
-    np.testing.assert_array_equal(fused, expected)
+    is_average = fusion_func in [
+        fusion.weighted_average_fusion,
+        fusion.simple_average_fusion,
+    ]
+    np.testing.assert_allclose(
+        fused, expected, rtol=0, atol=1 if is_average else 0
+    )
 
 @pytest.mark.parametrize("ome_zarr", [False, True])
 def test_fuse_sims_to_zarr_returns_sim(ome_zarr):

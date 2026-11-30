@@ -1,5 +1,6 @@
 from multiview_stitcher.fusion._core import (
     BoundingBox,
+    FusionReducer,
     calc_fusion_stack_properties,
     calc_stack_properties_from_view_properties_and_params,
     calc_stack_properties_from_volume,
@@ -26,6 +27,7 @@ __all__ = [
     "process_output_stack_properties",
 
     # fusion methods
+    "FusionReducer",
     "simple_average_fusion",
     "weighted_average_fusion",
     "max_fusion",
