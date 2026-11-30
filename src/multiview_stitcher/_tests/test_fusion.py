@@ -812,6 +812,63 @@ def test_fuse_msims_with_fractional_intrinsic_translation(monkeypatch):
     assert np.min(fused_data) > 0
 
 
+
+@pytest.mark.parametrize("fusion_func", [fusion.max_fusion, fusion.first_view_fusion])
+@pytest.mark.parametrize("interpolation_order", [0, 1])
+@pytest.mark.parametrize("input_backend", ["dask", "zarr"])
+@pytest.mark.parametrize("output_zarr", [False, True])
+def test_fuse_by_reduction_matches_stacking(
+    fusion_func, interpolation_order, input_backend, output_zarr, tmp_path
+):
+    # Fusion functions with a ``reduce`` attribute fuse views one at a time.
+    # This must give the same result as stacking all transformed views, for
+    # copied (translated) and resampled (rotated) views, on all fusion paths.
+    rng = np.random.default_rng(0)
+    angle = np.deg2rad(10)
+    affines = [
+        param_utils.affine_from_translation([0, 0]),  # whole pixels
+        param_utils.affine_from_translation([12.5, 7.3]),  # fractional
+        np.array(  # rotated
+            [
+                [np.cos(angle), -np.sin(angle), 5],
+                [np.sin(angle), np.cos(angle), 15],
+                [0, 0, 1],
+            ]
+        ),
+    ]
+    sims = []
+    for iview, affine in enumerate(affines):
+        sim = si_utils.get_sim_from_array(
+            rng.integers(1, 1000, (20, 24)).astype(np.uint16),
+            dims=["y", "x"],
+            affine=param_utils.affine_to_xaffine(affine),
+            transform_key=METADATA_TRANSFORM_KEY,
+        )
+        if input_backend == "zarr":
+            sim = _sim_to_zarr_backed_sim(
+                sim, str(tmp_path / f"view_{iview}.zarr"), METADATA_TRANSFORM_KEY
+            )
+        sims.append(sim)
+
+    def fuse(func, name):
+        return fusion.fuse(
+            sims,
+            transform_key=METADATA_TRANSFORM_KEY,
+            fusion_func=func,
+            interpolation_order=interpolation_order,
+            output_chunksize=16,
+            output_zarr_url=str(tmp_path / name) if output_zarr else None,
+        ).data.compute()
+
+    def fusion_func_without_reduce(transformed_views):
+        return fusion_func(transformed_views)
+
+    fused = fuse(fusion_func, "reduced.zarr")
+    expected = fuse(fusion_func_without_reduce, "stacked.zarr")
+
+    assert fused.max() > 0
+    np.testing.assert_array_equal(fused, expected)
+
 @pytest.mark.parametrize("ome_zarr", [False, True])
 def test_fuse_sims_to_zarr_returns_sim(ome_zarr):
     sim = msi_utils.get_sim_from_msim(_make_distinct_level_msim())
