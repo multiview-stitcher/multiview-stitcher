@@ -14,6 +14,10 @@ from multiview_stitcher.fusion._core import (
     weighted_average_fusion,
 )
 from multiview_stitcher.fusion.mv_deconv import multi_view_deconvolution
+from multiview_stitcher.misc_utils import (
+    BackendFallbackWarning,
+    supports_backend_arrays,
+)
 
 __all__ = [
     # high level API
@@ -33,4 +37,8 @@ __all__ = [
     "max_fusion",
     "first_view_fusion",
     "multi_view_deconvolution",
+
+    # custom functions on a compute backend
+    "supports_backend_arrays",
+    "BackendFallbackWarning",
 ]

@@ -83,4 +83,25 @@ As with custom fusion functions, optional arguments are only passed when they ar
 
 If `fuse(..., backend="cupy")` is passed, the fusion and weight functions receive CuPy arrays as input and should return a CuPy array as output. The built-in fusion and weight functions support CuPy arrays (in large part by using the NumPy Array API which transparently dispatches functions to their numpy or cupy implementations based on the input array type).
 
+A custom function has to say that it handles CuPy arrays, by the `supports_backend_arrays` marker:
+
+```python
+from multiview_stitcher import fusion
+
+@fusion.supports_backend_arrays
+def my_fusion(transformed_views):
+    return np.nanmax(transformed_views, axis=0)  # dispatches to CuPy
+```
+
+A function without the marker is taken to be written for NumPy. It is first called with the CuPy arrays, which works for code that only uses dispatching NumPy functions. If that call raises a `TypeError` (CuPy refuses the implicit conversion to NumPy), it is called again with NumPy copies and its result is copied back to the GPU. The fusion then still works, at the cost of two copies per chunk, and a `fusion.BackendFallbackWarning` says so once per function. To fail instead of falling back:
+
+```python
+import warnings
+warnings.simplefilter("error", fusion.BackendFallbackWarning)
+```
+
+A fusion function with a `FusionReducer` gets the array library as the `xp` argument of `init` and is called as it is.
+
+An unknown `backend` name raises a `ValueError`, and a backend whose library is not installed an `ImportError`, both when `fuse` is called.
+
 See [GPU support](gpu_support.md) for further details and examples.
