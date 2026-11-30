@@ -2,6 +2,7 @@ import inspect
 import os, shutil
 import warnings
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from functools import partial
 from itertools import product
 from typing import Union
@@ -39,6 +40,48 @@ logger = logging.getLogger(__name__)
 BoundingBox = dict[str, dict[str, Union[float, int]]]
 
 
+@dataclass(frozen=True)
+class FusionReducer:
+    """
+    Fuse views one at a time instead of stacking all of them.
+
+    A fusion function that can be computed view by view sets
+    ``fusion_func.reduce = FusionReducer(...)``. ``fuse`` then fuses each
+    transformed view into the output chunk right away (see ``fuse_np``),
+    which is faster and needs memory for about one chunk instead of one per
+    view. Views only translated by whole pixels (or by any amount for
+    interpolation_order 0) are fused by slicing, without resampling.
+
+    Attributes
+    ----------
+    init : Callable
+        ``init(shape, xp) -> state``: tuple of arrays of the chunk shape
+        (xp is numpy or cupy).
+    update : Callable
+        ``update(state, view)`` or ``update(state, view, blending_weights)``:
+        fuses ``view`` into ``state`` in place. Both cover only the region of
+        the chunk the view is fused into, and NaN marks view pixels without
+        data. If ``blending_weights`` is declared, the view's blending weights
+        (not normalized across views) are passed for the same region.
+    finalize : Callable
+        ``finalize(state) -> fused``: fused float32 chunk; pixels without data
+        can be NaN or 0.
+    """
+
+    init: Callable
+    update: Callable
+    finalize: Callable
+
+
+def _init_nan(shape, xp):
+    # a single fused array, NaN until a view provides data
+    return (xp.full(shape, np.nan, dtype=np.float32),)
+
+
+def _finalize_single(state):
+    return state[0]
+
+
 def max_fusion(
     transformed_views,
 ):
@@ -56,6 +99,15 @@ def max_fusion(
         Maximum of input views at each pixel
     """
     return np.nanmax(transformed_views, axis=0)
+
+
+def _update_max(state, view):
+    (fused,) = state
+    # np.fmax returns the non-NaN value if only one of the two is NaN
+    np.fmax(fused, view, out=fused)
+
+
+max_fusion.reduce = FusionReducer(_init_nan, _update_max, _finalize_single)
 
 
 def first_view_fusion(
@@ -91,6 +143,18 @@ def first_view_fusion(
     )[0]
 
     return fused.astype(transformed_views[0].dtype)
+
+
+def _update_first_view(state, view):
+    (fused,) = state
+    # keep the values of earlier views, fill pixels without data from this view
+    empty = np.isnan(fused)
+    fused[empty] = view[empty]
+
+
+first_view_fusion.reduce = FusionReducer(
+    _init_nan, _update_first_view, _finalize_single
+)
 
 
 def weighted_average_fusion(
@@ -164,6 +228,60 @@ def simple_average_fusion(
     return (
         np.nansum(transformed_views, axis=0) / number_of_valid_views
     ).astype(transformed_views[0].dtype)
+
+
+# Weighted averages can be accumulated view by view as a running weighted mean
+# (equal to sum_i(w_i * x_i) / sum_i(w_i), as computed by
+# weighted_average_fusion). For each new view with weight w and value x:
+#     S <- S + w
+#     mean <- mean + (w / S) * (x - mean)
+# For the first view covering a pixel w / S == w / w == 1 exactly, so pixels
+# covered by a single view keep their exact value. Accumulating
+# sum(w * x) / sum(w) in float32 instead could end up just below x and be
+# truncated to x - 1 by the cast to an integer output dtype.
+
+
+def _init_running_mean(shape, xp):
+    # (weighted mean so far, sum of weights so far)
+    return (
+        xp.zeros(shape, dtype=np.float32),
+        xp.zeros(shape, dtype=np.float32),
+    )
+
+
+def _add_to_running_mean(state, view, view_weights):
+    mean, weight_sum = state
+    # only pixels with data contribute (weights are non-negative)
+    valid = ~np.isnan(view)
+    view_weights = np.where(valid, view_weights, 0).astype(np.float32)
+    weight_sum += view_weights
+    # share of this view in the mean; 0 where no view has weight yet
+    # (view_weights is 0 wherever weight_sum is 0)
+    fraction = view_weights / np.where(weight_sum > 0, weight_sum, 1)
+    mean += fraction * (np.where(valid, view, 0) - mean)
+
+
+def _update_weighted_average(state, view, blending_weights):
+    _add_to_running_mean(state, view, blending_weights)
+
+
+def _update_simple_average(state, view):
+    # every view with data has weight 1
+    _add_to_running_mean(state, view, 1)
+
+
+def _finalize_running_mean(state):
+    # pixels without data keep mean 0
+    return state[0]
+
+
+# Only without fusion_weights (no weights_func), see fuse_np.
+weighted_average_fusion.reduce = FusionReducer(
+    _init_running_mean, _update_weighted_average, _finalize_running_mean
+)
+simple_average_fusion.reduce = FusionReducer(
+    _init_running_mean, _update_simple_average, _finalize_running_mean
+)
 
 
 def _fuse_block(
@@ -1047,6 +1165,9 @@ def fuse(
     fusion_func : Callable, optional
         Fusion function to be applied. This function receives the following
         inputs (as arrays if applicable): transformed_views, blending_weights, fusion_weights, params.
+        If the function has a ``reduce`` attribute (a FusionReducer, as all
+        built-in fusion functions except multi_view_deconvolution), views are
+        instead fused one at a time, which is faster and needs less memory.
         By default weighted_average_fusion
     fusion_func_kwargs : dict, optional
     weights_func : Callable, optional
@@ -1645,6 +1766,100 @@ def func_ignore_nan_warning(func, *args, **kwargs):
         return func(*args, **kwargs)
 
 
+def _fuse_views_by_reduction(
+    sims,
+    params,
+    spacings,
+    *,
+    output_properties,
+    reducer,
+    interpolation_order,
+    full_view_bbs=None,
+    blending_widths=None,
+    shrink_distance=0,
+    xp=np,
+):
+    """
+    Fuse views into an output chunk one at a time using a ``FusionReducer``.
+
+    Views that are only translated (by whole pixels, or by any amount for
+    interpolation_order 0) are fused into the region of the chunk they cover
+    by slicing. Other views are resampled to the full chunk first.
+
+    Returns
+    -------
+    array
+        Fused float32 chunk; pixels without data are NaN or 0.
+    """
+    sdims = si_utils.get_spatial_dims_from_sim(sims[0])
+    output_shape = [output_properties["shape"][dim] for dim in sdims]
+    requires_blending_weights = has_keyword(reducer.update, "blending_weights")
+
+    state = reducer.init(output_shape, xp)
+    for sim, param, spacing, view_bb in zip(
+        sims, params, spacings, full_view_bbs or [None] * len(sims)
+    ):
+        affine_in_pixels = transformation.get_affine_in_pixels(
+            np.linalg.inv(param),
+            input_stack_properties={
+                "spacing": spacing or si_utils.get_spacing_from_sim(sim),
+                "origin": si_utils.get_origin_from_sim(sim),
+            },
+            output_stack_properties=output_properties,
+        )
+        data = sim.data
+        slices = transformation.get_integer_translation_slices(
+            affine_in_pixels, data.shape, output_shape, interpolation_order
+        )
+        if slices is None:
+            # e.g. rotated views: resample to the full chunk
+            output_slices = tuple(slice(0, n) for n in output_shape)
+            view = transformation.transform_array(
+                data.astype(np.float32),
+                affine_in_pixels,
+                output_shape,
+                order=interpolation_order,
+                cval=np.nan,
+            )
+        else:
+            output_slices, input_slices = slices
+            view = data[input_slices].astype(np.float32)
+            if view.size == 0:
+                continue
+
+        update_kwargs = {}
+        if requires_blending_weights:
+            # Blending weights only depend on the view itself, so they are
+            # computed for the region of the chunk the view is fused into.
+            region_bb = {
+                "origin": {
+                    dim: output_properties["origin"][dim]
+                    + sl.start * output_properties["spacing"][dim]
+                    for dim, sl in zip(sdims, output_slices)
+                },
+                "spacing": output_properties["spacing"],
+                "shape": {
+                    dim: sl.stop - sl.start
+                    for dim, sl in zip(sdims, output_slices)
+                },
+            }
+            update_kwargs["blending_weights"] = weights.get_blending_weights(
+                target_bb=region_bb,
+                source_bb=view_bb,
+                affine=param,
+                blending_widths=blending_widths,
+                shrink_distance=shrink_distance,
+                cupy=xp is not np,
+            )
+
+        # basic slicing returns views, so update modifies the chunk state
+        reducer.update(
+            tuple(array[output_slices] for array in state), view, **update_kwargs
+        )
+
+    return reducer.finalize(state)
+
+
 def fuse_np(
     sims: Sequence[Union[xr.DataArray, np.ndarray]],
     params: Sequence[xr.DataArray],
@@ -1752,72 +1967,101 @@ def fuse_np(
             else [None] * len(sims)
         )
 
-    # Transform input views
-    field_ims_t = [
-        transformation.transform_sim(
-            sim.astype(np.float32),
-            np.linalg.inv(param),
-            output_stack_properties=output_properties,
-            input_spacing=spacing,
-            order=interpolation_order,
-            cval=np.nan,
-        ).data
-        for sim, param, spacing in zip(sims, params, spacings)
-    ]
-    field_ims_t = np.stack(field_ims_t)
-
-    # get blending weights
-    if fusion_requires_blending_weights:
-        field_ws_t = [
-            weights.get_blending_weights(
-                target_bb=output_properties,
-                source_bb=full_view_bbs[iview],
-                affine=params[iview],
-                blending_widths=blending_widths,
-                shrink_distance=shrink_distance,
-                cupy=(backend == "cupy"),
-            )
-            for iview in range(len(sims))
-        ]
-        field_ws_t = np.stack(field_ws_t)
-        field_ws_t = field_ws_t * ~np.isnan(field_ims_t)
-        field_ws_t = weights.normalize_weights(field_ws_t)
-    else:
-        field_ws_t = None
-
-    fusion_func_kwargs["transformed_views"] = field_ims_t
-    if has_keyword(fusion_func, "params"):
-        fusion_func_kwargs["params"] = params
-    if fusion_requires_blending_weights:
-        fusion_func_kwargs["blending_weights"] = field_ws_t
-    if (
-        has_keyword(fusion_func, "output_spacing")
-        and "output_spacing" not in fusion_func_kwargs
-    ):
-        fusion_func_kwargs["output_spacing"] = output_properties["spacing"]
-
-    # calculate fusion weights if required
-    if weights_func is not None and has_keyword(fusion_func, "fusion_weights"):
-        weights_func_kwargs["transformed_views"] = field_ims_t
-        if has_keyword(weights_func, "params"):
-            weights_func_kwargs["params"] = params
-        if has_keyword(weights_func, "blending_weights"):
-            weights_func_kwargs["blending_weights"] = field_ws_t
-        if (
-            has_keyword(weights_func, "output_chunksize")
-            and "output_chunksize" not in weights_func_kwargs
-        ):
-            weights_func_kwargs["output_chunksize"] = output_properties[
-                "shape"
-            ]
-
-        fusion_weights = weights_func(**weights_func_kwargs)
-        fusion_func_kwargs["fusion_weights"] = fusion_weights
-
-    fused = func_ignore_nan_warning(
-        fusion_func,
-        **fusion_func_kwargs,
+    # Fusion functions with a FusionReducer are computed one view at a time:
+    # each view is fused into the output chunk as soon as it is transformed,
+    # instead of stacking all transformed views first. Fusion weights
+    # (weights_func) need all views at once and use the stacked path.
+    reducer = getattr(fusion_func, "reduce", None)
+    uses_fusion_weights = weights_func is not None and has_keyword(
+        fusion_func, "fusion_weights"
     )
+    if reducer is not None and not uses_fusion_weights:
+        fused = _fuse_views_by_reduction(
+            sims,
+            params,
+            spacings,
+            output_properties=output_properties,
+            reducer=reducer,
+            interpolation_order=interpolation_order,
+            full_view_bbs=full_view_bbs,
+            blending_widths=blending_widths,
+            shrink_distance=shrink_distance,
+            xp=cp if backend == "cupy" else np,
+        )
+    else:
+        # Transform input views
+        field_ims_t = [
+            transformation.transform_sim(
+                sim.astype(np.float32),
+                np.linalg.inv(param),
+                output_stack_properties=output_properties,
+                input_spacing=spacing,
+                order=interpolation_order,
+                cval=np.nan,
+            ).data
+            for sim, param, spacing in zip(sims, params, spacings)
+        ]
+        field_ims_t = np.stack(field_ims_t)
+
+        # get blending weights
+        if fusion_requires_blending_weights:
+            field_ws_t = [
+                weights.get_blending_weights(
+                    target_bb=output_properties,
+                    source_bb=full_view_bbs[iview],
+                    affine=params[iview],
+                    blending_widths=blending_widths,
+                    shrink_distance=shrink_distance,
+                    cupy=(backend == "cupy"),
+                )
+                for iview in range(len(sims))
+            ]
+            field_ws_t = np.stack(field_ws_t)
+            field_ws_t = field_ws_t * ~np.isnan(field_ims_t)
+            field_ws_t = weights.normalize_weights(field_ws_t)
+        else:
+            field_ws_t = None
+
+        fusion_func_kwargs["transformed_views"] = field_ims_t
+        if has_keyword(fusion_func, "params"):
+            fusion_func_kwargs["params"] = params
+        if fusion_requires_blending_weights:
+            fusion_func_kwargs["blending_weights"] = field_ws_t
+        if (
+            has_keyword(fusion_func, "output_spacing")
+            and "output_spacing" not in fusion_func_kwargs
+        ):
+            fusion_func_kwargs["output_spacing"] = output_properties["spacing"]
+
+        # calculate fusion weights if required
+        if weights_func is not None and has_keyword(fusion_func, "fusion_weights"):
+            weights_func_kwargs["transformed_views"] = field_ims_t
+            if has_keyword(weights_func, "params"):
+                weights_func_kwargs["params"] = params
+            if has_keyword(weights_func, "blending_weights"):
+                weights_func_kwargs["blending_weights"] = field_ws_t
+            if (
+                has_keyword(weights_func, "output_chunksize")
+                and "output_chunksize" not in weights_func_kwargs
+            ):
+                weights_func_kwargs["output_chunksize"] = output_properties[
+                    "shape"
+                ]
+
+            fusion_weights = weights_func(**weights_func_kwargs)
+            fusion_func_kwargs["fusion_weights"] = fusion_weights
+
+        fused = func_ignore_nan_warning(
+            fusion_func,
+            **fusion_func_kwargs,
+        )
+
+        # delete references to intermediate arrays to free memory
+        del field_ims_t
+        if fusion_requires_blending_weights:
+            del field_ws_t
+        if weights_func is not None and has_keyword(fusion_func, "fusion_weights"):
+            del fusion_weights
 
     # trim overlap
     # normalize to dict[str, int]
@@ -1854,13 +2098,6 @@ def fuse_np(
         and not output_on_backend
     ):
         fused = cp.asnumpy(fused)
-
-    # delete references to intermediate arrays to free memory
-    del field_ims_t
-    if fusion_requires_blending_weights:
-        del field_ws_t
-    if weights_func is not None and has_keyword(fusion_func, "fusion_weights"):
-        del fusion_weights
 
     del fusion_func_kwargs
     del weights_func_kwargs
