@@ -1,3 +1,4 @@
+import functools
 import importlib.util
 import logging
 import os
@@ -17,6 +18,7 @@ from multiview_stitcher import (
     elastix,
     io,
     msi_utils,
+    mv_graph,
     param_utils,
     registration,
     sample_data,
@@ -643,7 +645,7 @@ def test_register(
 
     if ndim == 3:
         assert (
-            "Setting n_parallel_pairwise_regs to 1 for 3D data" in caplog.text
+            "Setting n_parallel_pairwise_regs to" in caplog.text
         )
     else:
         assert (
@@ -1940,3 +1942,109 @@ def test_register_spatial_subviews_of_one_zarr_array():
         np.testing.assert_allclose(
             np.asarray(p_zarr.squeeze()), np.eye(3), atol=0.1
         )
+
+
+def _get_3d_mosaic_for_pair_parallelism():
+    sims = sample_data.generate_tiled_dataset(
+        ndim=3,
+        N_t=1,
+        N_c=1,
+        tile_size=40,
+        tiles_x=3,
+        tiles_y=3,
+        tiles_z=1,
+        overlap=10,
+    )
+    msims = [msi_utils.get_msim_from_sim(sim, scale_factors=[]) for sim in sims]
+    g_reg = mv_graph.build_view_adjacency_graph_from_msims(
+        msims, transform_key=METADATA_TRANSFORM_KEY
+    )
+    return msims, g_reg
+
+
+def test_default_n_parallel_pairwise_regs_follows_memory(monkeypatch):
+    msims, g_reg = _get_3d_mosaic_for_pair_parallelism()
+    n_edges = g_reg.number_of_edges()
+    assert n_edges > 4
+    kwargs = {
+        "transform_key": METADATA_TRANSFORM_KEY,
+        "registration_binning": {"z": 1, "y": 1, "x": 1},
+    }
+    pair = max(g_reg.edges(data=True), key=lambda edge: edge[2]["overlap"])[:2]
+    voxels = registration._get_pair_overlap_voxels(
+        msims[pair[0]], msims[pair[1]], **kwargs
+    )
+    # the 10 voxel wide overlap of two tiles of 40^3 voxels
+    assert 0.8 * 40 * 40 * 10 <= voxels <= 1.2 * 40 * 40 * 10
+    bytes_per_pair = voxels * registration.PAIR_BYTES_PER_OVERLAP_VOXEL
+
+    def get_n(available, **more_kwargs):
+        monkeypatch.setattr(
+            registration, "_get_available_memory_bytes", lambda: available
+        )
+        return registration._get_default_n_parallel_pairwise_regs(
+            msims, g_reg, {**kwargs, **more_kwargs}
+        )
+
+    # half of the available memory holds three pairs
+    assert get_n(bytes_per_pair * 2 * 3) == 3
+    # not even one pair fits: still one
+    assert get_n(bytes_per_pair) == 1
+    # plenty of memory: one pair per core, at most all pairs
+    assert get_n(1e15) == min(n_edges, os.cpu_count())
+    # unknown memory: one at a time
+    assert get_n(None) == 1
+    # only phase correlation has a known memory need
+    assert get_n(1e15, pairwise_reg_func=registration.registration_ANTsPy) == 1
+    assert (
+        get_n(
+            1e15,
+            pairwise_reg_func=functools.partial(
+                registration.phase_correlation_registration
+            ),
+        )
+        > 1
+    )
+
+
+def test_pair_overlap_voxels_binning_and_tolerance():
+    msims, g_reg = _get_3d_mosaic_for_pair_parallelism()
+    pair = next(iter(g_reg.edges()))
+    args = (msims[pair[0]], msims[pair[1]], METADATA_TRANSFORM_KEY)
+
+    full = registration._get_pair_overlap_voxels(
+        *args, registration_binning={"z": 1, "y": 1, "x": 1}
+    )
+    binned = registration._get_pair_overlap_voxels(
+        *args, registration_binning={"z": 1, "y": 2, "x": 2}
+    )
+    assert binned == pytest.approx(full / 4)
+
+    # reg_res_level alone: the spacing of that level
+    assert registration._get_pair_overlap_voxels(
+        *args, reg_res_level=0
+    ) == pytest.approx(full)
+
+    # a negative overlap_tolerance shrinks the overlap that is registered
+    shrunk = registration._get_pair_overlap_voxels(
+        *args,
+        registration_binning={"z": 1, "y": 1, "x": 1},
+        overlap_tolerance={"z": -10.0, "y": -10.0, "x": -2.0},
+    )
+    assert 0 < shrunk < 0.5 * full
+
+
+def test_register_3d_pairs_in_parallel_gives_same_result():
+    msims, _ = _get_3d_mosaic_for_pair_parallelism()
+
+    def run(**kwargs):
+        params = registration.register(
+            msims,
+            reg_channel_index=0,
+            transform_key=METADATA_TRANSFORM_KEY,
+            new_transform_key=None,
+            **kwargs,
+        )
+        return np.stack([np.asarray(p) for p in params])
+
+    np.testing.assert_array_equal(run(), run(n_parallel_pairwise_regs=1))

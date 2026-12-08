@@ -2365,7 +2365,10 @@ def register(
     n_parallel_pairwise_regs : int, optional
         Number of parallel pairwise registrations to run. Setting this is specifically
         useful for limiting memory usage.
-        By default None (all pairwise registrations are run in parallel)
+        By default None: all pairwise registrations are run in parallel for 2D data.
+        For 3D data, as many phase correlation registrations as fit into half of the
+        available memory are run in parallel (at most one per CPU core), and
+        one at a time for other pairwise registration functions.
     pairwise_executor : Callable, optional
         Hook for running the pairwise registrations outside the local dask
         scheduler, e.g. distributed over a pool of web workers in the browser
@@ -2624,6 +2627,161 @@ def register(
         return params
 
 
+# How many 3D pairs are registered at once when n_parallel_pairwise_regs is not
+# set: as many as fit into PAIR_MEMORY_FRACTION of the available memory, with
+# PAIR_BYTES_PER_OVERLAP_VOXEL for each voxel of the largest overlap at the
+# resolution it is registered at, and at most one pair per CPU core.
+PAIR_BYTES_PER_OVERLAP_VOXEL = 100
+PAIR_MEMORY_FRACTION = 0.5
+
+
+def _get_available_memory_bytes():
+    """Available host memory in bytes, or None if it cannot be determined."""
+    try:
+        import psutil
+
+        return int(psutil.virtual_memory().available)
+    except Exception:  # noqa: BLE001 - psutil is optional
+        pass
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    return None
+
+
+def _get_pair_overlap_voxels(
+    msim1,
+    msim2,
+    transform_key,
+    registration_binning=None,
+    reg_res_level=None,
+    overlap_tolerance=None,
+):
+    """
+    Estimate the number of voxels of a pair's overlap at the resolution the
+    pair is registered at.
+
+    The overlap is the one the registration uses: between the views extended
+    by ``overlap_tolerance`` (a negative tolerance shrinks it).
+    """
+    sims = [
+        msi_utils.get_sim_from_msim(msim, scale="scale0")
+        for msim in (msim1, msim2)
+    ]
+    # one time point and channel, as the pairs are registered
+    sims = [
+        spatial_image_utils.sim_sel_coords(
+            sim,
+            {
+                dim: sim.coords[dim].values[0]
+                for dim in ("t", "c")
+                if dim in sim.dims
+            },
+        )
+        for sim in sims
+    ]
+    stack_props = [
+        spatial_image_utils.get_stack_properties_from_sim(
+            sim, transform_key=transform_key
+        )
+        for sim in sims
+    ]
+    spacing = stack_props[0]["spacing"]
+    if overlap_tolerance is not None:
+        if isinstance(overlap_tolerance, (int, float)):
+            overlap_tolerance = {
+                dim: float(overlap_tolerance) for dim in spacing
+            }
+        stack_props = [
+            spatial_image_utils.extend_stack_props(
+                sp, extend_by=overlap_tolerance
+            )
+            for sp in stack_props
+        ]
+    volume, _ = mv_graph.get_overlap_between_pair_of_stack_props(*stack_props)
+    if volume is None or volume <= 0:
+        return 0.0
+
+    if registration_binning is not None:
+        # relative to the highest resolution, also if reg_res_level is given
+        binning = registration_binning
+    elif reg_res_level is not None:
+        level_spacing = spatial_image_utils.get_spacing_from_sim(
+            msi_utils.get_sim_from_msim(msim1, scale=f"scale{reg_res_level}")
+        )
+        binning = {dim: level_spacing[dim] / spacing[dim] for dim in spacing}
+    else:
+        binning = get_optimal_registration_binning(sims[0], sims[1])
+    voxel_volume = np.prod(
+        [spacing[dim] * binning.get(dim, 1) for dim in spacing]
+    )
+    return float(volume) / float(voxel_volume)
+
+
+def _get_default_n_parallel_pairwise_regs(msims, g_reg, register_kwargs):
+    """
+    Number of 3D pairs to register at once if the user did not set it.
+
+    As many pairs as fit into the available memory (see
+    PAIR_BYTES_PER_OVERLAP_VOXEL), at most one per CPU core. One pair at a
+    time if the memory need is not known: for pairwise registration
+    functions other than phase correlation, or if the available memory or
+    the overlaps cannot be determined.
+    """
+    edges = list(g_reg.edges(data=True))
+    if len(edges) <= 1:
+        return 1
+
+    pairwise_reg_func = register_kwargs.get("pairwise_reg_func")
+    pairwise_reg_func = getattr(pairwise_reg_func, "func", pairwise_reg_func)
+    if pairwise_reg_func not in (None, phase_correlation_registration):
+        return 1
+
+    available = _get_available_memory_bytes()
+    if available is None:
+        return 1
+
+    # The estimate is needed for the largest overlap only. If the graph's
+    # edges carry their overlap, only that pair is looked at.
+    if all("overlap" in data for _, _, data in edges):
+        edges = [max(edges, key=lambda edge: edge[2]["overlap"])]
+    try:
+        voxels = max(
+            _get_pair_overlap_voxels(
+                msims[edge[0]],
+                msims[edge[1]],
+                transform_key=register_kwargs.get("transform_key"),
+                registration_binning=register_kwargs.get(
+                    "registration_binning"
+                ),
+                reg_res_level=register_kwargs.get("reg_res_level"),
+                overlap_tolerance=register_kwargs.get("overlap_tolerance"),
+            )
+            for edge in edges
+        )
+    except Exception:  # noqa: BLE001 - no estimate: stay conservative
+        logger.info(
+            "Could not estimate the memory of the pairwise registrations",
+            exc_info=True,
+        )
+        return 1
+
+    bytes_per_pair = max(1.0, voxels * PAIR_BYTES_PER_OVERLAP_VOXEL)
+    n_pairs = int(PAIR_MEMORY_FRACTION * available // bytes_per_pair)
+    n_pairs = max(1, min(n_pairs, os.cpu_count() or 1, g_reg.number_of_edges()))
+    logger.info(
+        "Largest overlap: %.3g voxels at the registration resolution, "
+        "available memory: %.3g GB",
+        voxels,
+        available / 1e9,
+    )
+    return n_pairs
+
+
 def compute_pairwise_registrations(
     msims,
     g_reg,
@@ -2668,18 +2826,22 @@ def compute_pairwise_registrations(
         for pair in edges
     ]
 
-    # In case of 3D data, compute pairwise registrations sequentially.
-    # Transformations are still computed in parallel for each pair.
-    # This is to be conservative with memory usage until a more advanced
-    # memory management is implemented. Ideally, registration methods
+    # In case of 3D data, compute as many pairwise registrations at once as
+    # fit into the available memory (one at a time if the memory need of the
+    # registration function is not known). Ideally, registration methods
     # should report their memory usage and we can use this information
     # to annotate the dask graph.
 
     if n_parallel_pairwise_regs is None:
         ndim = msi_utils.get_ndim(msims[0])
         if ndim == 3:
-            n_parallel_pairwise_regs = 1
-            logger.info("Setting n_parallel_pairwise_regs to 1 for 3D data")
+            n_parallel_pairwise_regs = _get_default_n_parallel_pairwise_regs(
+                msims, g_reg, register_kwargs
+            )
+            logger.info(
+                "Setting n_parallel_pairwise_regs to %s for 3D data",
+                n_parallel_pairwise_regs,
+            )
 
     # report on how many pairwise registrations are computed in parallel
     if n_parallel_pairwise_regs is None:
