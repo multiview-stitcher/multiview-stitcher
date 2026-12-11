@@ -1,4 +1,6 @@
 import contextlib
+import functools
+import itertools
 import os
 import tempfile
 import warnings
@@ -811,6 +813,79 @@ def test_fuse_msims_with_fractional_intrinsic_translation(monkeypatch):
     assert np.min(fused_data) > 0
 
 
+
+@pytest.mark.parametrize(
+    "fusion_func",
+    [
+        fusion.max_fusion,
+        fusion.first_view_fusion,
+        fusion.weighted_average_fusion,
+        fusion.simple_average_fusion,
+    ],
+)
+@pytest.mark.parametrize("interpolation_order", [0, 1])
+@pytest.mark.parametrize("input_backend", ["dask", "zarr"])
+@pytest.mark.parametrize("output_zarr", [False, True])
+def test_fuse_by_reduction_matches_stacking(
+    fusion_func, interpolation_order, input_backend, output_zarr, tmp_path
+):
+    # Fusion functions with a ``reduce`` attribute fuse views one at a time.
+    # This must give the same result as stacking all transformed views, for
+    # copied (translated) and resampled (rotated) views, on all fusion paths.
+    # Averages differ in the order of float operations, so the integer output
+    # can differ by 1 where the float result is close to a whole number.
+    rng = np.random.default_rng(0)
+    angle = np.deg2rad(10)
+    affines = [
+        param_utils.affine_from_translation([0, 0]),  # whole pixels
+        param_utils.affine_from_translation([12.5, 7.3]),  # fractional
+        np.array(  # rotated
+            [
+                [np.cos(angle), -np.sin(angle), 5],
+                [np.sin(angle), np.cos(angle), 15],
+                [0, 0, 1],
+            ]
+        ),
+    ]
+    sims = []
+    for iview, affine in enumerate(affines):
+        sim = si_utils.get_sim_from_array(
+            rng.integers(1, 1000, (20, 24)).astype(np.uint16),
+            dims=["y", "x"],
+            affine=param_utils.affine_to_xaffine(affine),
+            transform_key=METADATA_TRANSFORM_KEY,
+        )
+        if input_backend == "zarr":
+            sim = _sim_to_zarr_backed_sim(
+                sim, str(tmp_path / f"view_{iview}.zarr"), METADATA_TRANSFORM_KEY
+            )
+        sims.append(sim)
+
+    def fuse(func, name):
+        return fusion.fuse(
+            sims,
+            transform_key=METADATA_TRANSFORM_KEY,
+            fusion_func=func,
+            interpolation_order=interpolation_order,
+            output_chunksize=16,
+            output_zarr_url=str(tmp_path / name) if output_zarr else None,
+        ).data.compute()
+
+    # same function and signature, but without the reduce attribute
+    fusion_func_without_reduce = functools.partial(fusion_func)
+
+    fused = fuse(fusion_func, "reduced.zarr")
+    expected = fuse(fusion_func_without_reduce, "stacked.zarr")
+
+    assert fused.max() > 0
+    is_average = fusion_func in [
+        fusion.weighted_average_fusion,
+        fusion.simple_average_fusion,
+    ]
+    np.testing.assert_allclose(
+        fused, expected, rtol=0, atol=1 if is_average else 0
+    )
+
 @pytest.mark.parametrize("ome_zarr", [False, True])
 def test_fuse_sims_to_zarr_returns_sim(ome_zarr):
     sim = msi_utils.get_sim_from_msim(_make_distinct_level_msim())
@@ -1501,3 +1576,280 @@ def test_fuse_spatial_subviews_of_one_zarr_array(fuse_mode):
 
     np.testing.assert_array_equal(results["zarr"], results["dask"])
     np.testing.assert_array_equal(results["zarr"], data.squeeze())
+
+
+@pytest.mark.parametrize("fuse_mode", ["lazy", "output_zarr"])
+def test_fuse_rotated_zarr_backed_tiles_matches_dask(fuse_mode):
+    """
+    Rotated zarr-backed tiles fuse to the same result as dask-backed ones.
+
+    Regression test: for rotated views the region read from a tile doesn't
+    start on its pixel grid, and zarr-backed tiles were resampled with a
+    sub-pixel offset.
+    """
+    data = np.random.default_rng(0).integers(
+        1, 1000, size=(1, 200, 200), dtype=np.uint16
+    )
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        zarray = zarr.create_array(
+            os.path.join(tmpdir, "well.zarr"),
+            shape=data.shape,
+            chunks=(1, 50, 50),
+            dtype=data.dtype,
+        )
+        zarray[:] = data
+
+        results = {}
+        for backend, arr in [("dask", da.from_zarr(zarray)), ("zarr", zarray)]:
+            tiles = _well_tiles_from_array(
+                arr, tile_size=100, n_tiles=2, transform_key="k"
+            )
+            for itile, tile in enumerate(tiles):
+                angle = 0.01 * (itile + 1)
+                affine = np.eye(3)
+                affine[:2, :2] = [
+                    [np.cos(angle), -np.sin(angle)],
+                    [np.sin(angle), np.cos(angle)],
+                ]
+                si_utils.set_sim_affine(
+                    tile,
+                    param_utils.affine_to_xaffine(affine),
+                    transform_key="k",
+                )
+            assert si_utils.is_xarray_zarr_backed(tiles[0]) == (backend == "zarr")
+
+            fuse_kwargs = {"transform_key": "k", "output_chunksize": 50}
+            if fuse_mode == "lazy":
+                fused = fusion.fuse(tiles, **fuse_kwargs)
+                results[backend] = np.asarray(fused.data).squeeze()
+                continue
+
+            output_path = os.path.join(tmpdir, f"fused_{backend}.zarr")
+            fusion.fuse(tiles, output_zarr_url=output_path, **fuse_kwargs)
+            results[backend] = np.asarray(
+                zarr.open_array(output_path, mode="r")[:]
+            ).squeeze()
+
+    assert results["dask"].max() > 0
+    np.testing.assert_array_equal(results["zarr"], results["dask"])
+
+
+def test_first_view_fusion_picks_first_valid_view():
+    nan = np.nan
+    views = np.array(
+        [
+            [nan, 1.0, nan],  # view 0
+            [2.0, 2.0, nan],  # view 1
+        ]
+    )
+
+    fused = fusion.first_view_fusion(views)
+
+    # pixel 0: only view 1 covers it; pixel 1: view 0 wins; pixel 2: no view
+    np.testing.assert_array_equal(fused, [2.0, 1.0, nan])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_fuse_first_view_fusion_respects_input_order(reverse):
+    # two constant tiles (values 1 and 2) overlapping in x = 6..7
+    sims = [
+        si_utils.get_sim_from_array(
+            da.ones((1, 1, 8, 8), chunks=(1, 1, 4, 4)) * value,
+            dims=["c", "t", "y", "x"],
+            scale={"y": 1.0, "x": 1.0},
+            translation={"y": 0.0, "x": x_origin},
+            transform_key=METADATA_TRANSFORM_KEY,
+        )
+        for value, x_origin in [(1, 0.0), (2, 6.0)]
+    ]
+    if reverse:
+        sims = sims[::-1]
+
+    fused = fusion.fuse(
+        sims,
+        transform_key=METADATA_TRANSFORM_KEY,
+        fusion_func=fusion.first_view_fusion,
+        output_chunksize={"y": 4, "x": 4},
+    )
+    fused_data = np.asarray(fused.data.compute(scheduler="single-threaded"))
+
+    # the overlap is taken entirely from whichever tile comes first
+    overlap_value = 2 if reverse else 1
+    np.testing.assert_array_equal(fused_data[..., :, :6], 1)
+    np.testing.assert_array_equal(fused_data[..., :, 6:8], overlap_value)
+    np.testing.assert_array_equal(fused_data[..., :, 8:], 2)
+
+
+def _make_chunked_fusion_test_sims(transform, tmpdir, input_backend):
+    """
+    Deterministic 2x2 tiles (2 channels, 2 time points) for chunked fusion.
+
+    The tile data is the same for both input backends.
+    """
+    os.makedirs(tmpdir, exist_ok=True)
+    rng = np.random.default_rng(0)
+    transform_key = "k"
+    tile_size, overlap, spacing = 24, 6, 0.5
+    labels = ["y", "x", "1"]
+    t_coords = np.array([0.0, 1.5])
+
+    sims = []
+    for itile, (iy, ix) in enumerate(np.ndindex(2, 2)):
+        data = rng.integers(
+            1, 1000, size=(2, 2, tile_size, tile_size), dtype=np.uint16
+        )
+        path = os.path.join(tmpdir, f"tile_{itile}.zarr")
+        zarray = zarr.create_array(
+            path, shape=data.shape, chunks=(1, 1, 16, 16), dtype=data.dtype
+        )
+        zarray[:] = data
+
+        sim = si_utils.get_sim_from_array(
+            zarray if input_backend == "zarr" else da.from_zarr(zarray),
+            dims=["t", "c", "y", "x"],
+            scale={"y": spacing, "x": spacing},
+            translation={
+                "y": iy * (tile_size - overlap) * spacing,
+                "x": ix * (tile_size - overlap) * spacing,
+            },
+            transform_key=transform_key,
+            c_coords=["ch0", "ch1"],
+            t_coords=t_coords,
+        )
+
+        if transform == "fractional_time_dependent":
+            # Sub-pixel translations which differ between time points.
+            affines = np.stack(
+                [
+                    param_utils.affine_from_translation(
+                        [0.11 + 0.3 * itile + 0.2 * it] * 2
+                    )
+                    for it in range(len(t_coords))
+                ]
+            )
+            si_utils.set_sim_affine(
+                sim,
+                xr.DataArray(
+                    affines,
+                    dims=["t", "x_in", "x_out"],
+                    coords={"t": t_coords, "x_in": labels, "x_out": labels},
+                ),
+                transform_key=transform_key,
+            )
+        elif transform == "rotation":
+            angle = 0.05 * (itile + 1)
+            affine = np.eye(3)
+            affine[:2, :2] = [
+                [np.cos(angle), -np.sin(angle)],
+                [np.sin(angle), np.cos(angle)],
+            ]
+            affine[:2, 2] = 0.37 * itile
+            si_utils.set_sim_affine(
+                sim,
+                param_utils.affine_to_xaffine(affine),
+                transform_key=transform_key,
+            )
+
+        assert si_utils.is_xarray_zarr_backed(sim) == (input_backend == "zarr")
+        sims.append(sim)
+
+    return sims, transform_key
+
+
+@pytest.mark.parametrize("input_backend", ["dask", "zarr"])
+@pytest.mark.parametrize("batch_mode", ["sequential", "joblib"])
+@pytest.mark.parametrize(
+    "transform", ["translation", "fractional_time_dependent", "rotation"]
+)
+def test_fuse_to_zarr_matches_chunkwise_lazy_fusion(
+    input_backend, batch_mode, transform
+):
+    """
+    Chunked fusion to zarr is bit-identical to fusing each chunk on its own.
+
+    Each chunk of the output must equal the result of a separate (lazy) fusion
+    of dask-backed tiles whose output stack is that chunk. The chunked path
+    shares all setup work between chunks and only reads the tiles overlapping
+    a chunk, which must not change the result, whatever the input backend.
+    """
+    output_chunksize = {"y": 16, "x": 20}
+    fuse_kwargs = {"output_chunksize": output_chunksize}
+    batch_options = None
+    if batch_mode == "joblib":
+        batch_options = {
+            "batch_func": misc_utils.process_batch_using_joblib,
+            "n_batch": 5,
+            "batch_func_kwargs": {"n_jobs": 2},
+        }
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        sims, transform_key = _make_chunked_fusion_test_sims(
+            transform, tmpdir, input_backend
+        )
+        # The reference fuses each chunk on its own from dask-backed tiles.
+        reference_sims, _ = _make_chunked_fusion_test_sims(
+            transform, os.path.join(tmpdir, "reference"), "dask"
+        )
+        output_path = os.path.join(tmpdir, "fused.zarr")
+        fused = fusion.fuse(
+            sims,
+            transform_key=transform_key,
+            output_zarr_url=output_path,
+            batch_options=batch_options,
+            **fuse_kwargs,
+        )
+        result = np.asarray(zarr.open_array(output_path, mode="r")[:])
+
+        osp = si_utils.get_stack_properties_from_sim(fused)
+        sdims = si_utils.get_spatial_dims_from_sim(fused)
+        nsdims = si_utils.get_nonspatial_dims_from_sim(fused)
+        chunk_offsets = {
+            dim: range(0, osp["shape"][dim], output_chunksize[dim])
+            for dim in sdims
+        }
+        assert all(len(chunk_offsets[dim]) > 1 for dim in sdims)
+
+        expected = np.zeros_like(result)
+        for ns_index in np.ndindex(*[fused.sizes[dim] for dim in nsdims]):
+            ns_sims = [
+                si_utils.sim_sel_coords(
+                    sim,
+                    {
+                        dim: sim.coords[dim][[i]]
+                        for dim, i in zip(nsdims, ns_index)
+                    },
+                )
+                for sim in reference_sims
+            ]
+            for offsets in itertools.product(
+                *[chunk_offsets[dim] for dim in sdims]
+            ):
+                chunk_shape = {
+                    dim: min(output_chunksize[dim], osp["shape"][dim] - offset)
+                    for dim, offset in zip(sdims, offsets)
+                }
+                chunk = fusion.fuse(
+                    ns_sims,
+                    transform_key=transform_key,
+                    output_origin={
+                        dim: offset * osp["spacing"][dim] + osp["origin"][dim]
+                        for dim, offset in zip(sdims, offsets)
+                    },
+                    output_shape=chunk_shape,
+                    output_spacing=osp["spacing"],
+                    **fuse_kwargs,
+                ).data.compute(scheduler="single-threaded")
+                expected[
+                    tuple(slice(i, i + 1) for i in ns_index)
+                    + tuple(
+                        slice(offset, offset + chunk_shape[dim])
+                        for dim, offset in zip(sdims, offsets)
+                    )
+                ] = chunk
+
+    assert result.max() > 0
+    # every time point and channel contains data
+    assert all(result[ns_index].max() > 0 for ns_index in np.ndindex(2, 2))
+    assert len({result[ns_index].tobytes() for ns_index in np.ndindex(2, 2)}) == 4
+    np.testing.assert_array_equal(result, expected)

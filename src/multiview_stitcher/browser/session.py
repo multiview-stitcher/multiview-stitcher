@@ -1081,6 +1081,7 @@ class Session:
         serve_views="auto",
         include_views=True,
         preview_route=None,
+        preview_name=None,
         channel_coord=None,
         contrast_limits=None,
         layout=None,
@@ -1096,6 +1097,9 @@ class Session:
         by the page rather than assumed: when the app is published under a
         sub-path, a service worker may only claim URLs inside its own scope,
         so a root-relative guess here would produce URLs nothing intercepts.
+
+        ``preview_name`` names the fused preview's layer; it defaults to
+        ``PREVIEW_NAME``.
         """
         if self.is_empty():
             # Nothing to show yet; return a state the viewer accepts rather
@@ -1224,7 +1228,8 @@ class Session:
                 },
                 "tab": "rendering",
                 "opacity": 1.0,
-                "name": PREVIEW_NAME,
+                # The page names the preview after its "Output name" field.
+                "name": preview_name or PREVIEW_NAME,
                 # A fused image exists only in the coordinate system it was
                 # fused in. Shown under a different transform key it would
                 # sit somewhere the views are not, so it stays loaded but

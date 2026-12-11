@@ -1,5 +1,7 @@
 import dask.array as da
 import numpy as np
+import pytest
+from scipy.ndimage import affine_transform
 
 from multiview_stitcher import param_utils, transformation
 from multiview_stitcher import spatial_image_utils as si_utils
@@ -85,3 +87,43 @@ def test_transform_sim_centers_large_origins_and_preserves_small_scale(
     np.testing.assert_allclose(
         captured["offset"][1], expected_offset, atol=1e-8
     )
+
+
+@pytest.mark.parametrize("order", [0, 1])
+def test_transform_array_copies_translations_like_scipy(order):
+    # Translations by whole pixels (any order) and any translation with
+    # order 0 are copied instead of resampled. The result must match scipy,
+    # including at the edges (half pixel offsets, partial and no overlap).
+    data = np.arange(1, 64, dtype=np.float32).reshape(7, 9)
+    output_shape = (6, 8)
+    for offset in [
+        (0, 0),
+        (2, -3),
+        (-0.5, 0.5),
+        (1.5, -2.49),
+        (0.3, 4.7),
+        (10, 0),
+        (-8, -0.51),
+    ]:
+        offset = np.array(offset, dtype=float)
+        affine_in_pixels = param_utils.affine_from_translation(offset)
+
+        is_copied = order == 0 or np.array_equal(offset, np.round(offset))
+        slices = transformation.get_integer_translation_slices(
+            affine_in_pixels, data.shape, output_shape, order
+        )
+        assert (slices is not None) == is_copied
+
+        expected = affine_transform(
+            data,
+            np.eye(2),
+            offset,
+            output_shape=output_shape,
+            order=order,
+            mode="constant",
+            cval=np.nan,
+        )
+        result = transformation.transform_array(
+            data, affine_in_pixels, output_shape, order=order, cval=np.nan
+        )
+        np.testing.assert_array_equal(result, expected)

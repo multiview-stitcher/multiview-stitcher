@@ -47,6 +47,19 @@ test("file paths split into a mount and a relative path", () => {
   assert.equal(routes.parseFilePath("no-slash"), null);
 });
 
+test("file paths are looked up by name, not by their URL encoding", () => {
+  // A custom output name with a space reaches the service worker encoded.
+  assert.deepEqual(routes.parseFilePath("a1b2c3d4/my%20run.ome.zarr/zarr.json"), {
+    mount: "a1b2c3d4",
+    path: "my run.ome.zarr/zarr.json",
+  });
+  // Malformed percent-encoding is left alone rather than failing the request.
+  assert.deepEqual(routes.parseFilePath("a1b2c3d4/100%.ome.zarr"), {
+    mount: "a1b2c3d4",
+    path: "100%.ome.zarr",
+  });
+});
+
 test("virtual OME-Zarr paths split at the route suffix", () => {
   for (const { route, key, path } of fixtures.zarr_requests) {
     assert.deepEqual(
@@ -621,6 +634,7 @@ test("the browser chrome exposes the complete responsive workflow", () => {
     "registration-reference-view",
     "fusion-panel",
     "output-chunksizes",
+    "output-name",
     "log-dialog",
     "viewer-help-dialog",
     "about-dialog",
@@ -632,7 +646,7 @@ test("the browser chrome exposes the complete responsive workflow", () => {
     /id="worker-count"[^>]*type="number"[^>]*value="3"/,
   );
   assert.match(html, /href="https:\/\/github\.com\/multiview-stitcher\/multiview-stitcher"/);
-  assert.match(html, /Registration &amp; Fusion in the browser \(OME-Zarr\)/);
+  assert.match(html, /<h1>multiview-stitcher<\/h1>/);
   assert.match(html, /Hold <kbd>Ctrl<\/kbd> and scroll/);
   assert.match(html, /Maximum angle \(degrees\)/);
   assert.match(html, /id="registration-max-angle"[^>]*step="1"/);

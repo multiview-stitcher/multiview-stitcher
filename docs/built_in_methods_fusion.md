@@ -6,6 +6,10 @@ Custom fusion and weight functions are described in the Extension API section.
 
 ## Fusion methods
 
+All methods except `multi_view_deconvolution` fuse views one at a time, which
+keeps memory at about one output chunk (see Extension API). With
+`weights_func`, all views are fused at once.
+
 ### `weighted_average_fusion` (default)
 
 - Uses blending weights with optional extra `fusion_weights`.
@@ -20,6 +24,12 @@ Custom fusion and weight functions are described in the Extension API section.
 
 - Pixel-wise maximum across views.
 - Useful for sparse or bright features where max intensity is preferred.
+
+### `first_view_fusion`
+
+- Each pixel takes the value of the first view (in input order) that covers it.
+- No blending, so view transitions are hard seams
+- Useful e.g. when consecutive views show increasing bleaching effects.
 
 ### `multi_view_deconvolution`
 

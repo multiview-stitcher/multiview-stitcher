@@ -35,6 +35,29 @@ If the optional funtion arguments are not part of the function signature, the ar
 
 Example implementation: `multiview_stitcher.fusion.weighted_average_fusion`.
 
+### Fusing views one at a time
+
+Fusion functions that can be computed view by view can additionally define a `reduce` attribute. `fusion.fuse` then fuses each transformed view into the output chunk right away instead of stacking all views, which is faster and needs less memory (about one chunk instead of one per view). Views that are only translated by whole pixels (or by any amount with `interpolation_order=0`) are copied instead of resampled.
+
+```python
+from multiview_stitcher.fusion import FusionReducer
+
+def init(shape, xp):  # xp: numpy or cupy
+    return (xp.full(shape, np.nan, dtype=np.float32),)  # tuple of state arrays
+
+def update(state, view):  # optionally: update(state, view, blending_weights)
+    # state and view cover the region of the chunk the view is fused into,
+    # NaN marks view pixels without data. Modify state in place.
+    np.fmax(state[0], view, out=state[0])
+
+def finalize(state):
+    return state[0]
+
+custom_fusion_function.reduce = FusionReducer(init, update, finalize)
+```
+
+The function itself is still used when fusion weights (`weights_func`) are given. All built-in fusion functions except `multi_view_deconvolution` define `reduce`.
+
 ## Custom weight functions
 
 Custom function for calculating additional fusion weights passed to the fusion function as `fusion_weights`. This could implement e.g. a content-based weighting scheme. The function should return a list of weights, one for each view chunk.

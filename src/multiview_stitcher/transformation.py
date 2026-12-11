@@ -12,43 +12,53 @@ except ImportError:
     cp = None
 
 
-def transform_sim(
-    sim,
-    p=None,
-    output_stack_properties=None,
-    keep_transform_keys=False,
-    input_spacing=None,
-    **affine_transform_kwargs,
+def get_affine_in_pixels(
+    affine, input_stack_properties, output_stack_properties
 ):
     """
-    Transform a spatial image
+    Convert a physical affine into pixel coordinates.
 
-    TODO: Need to have option to low pass filter
-    before significantly reducing spacing, see
-    https://computergraphics.stackexchange.com/questions/103/do-you-need-to-use-a-lowpass-filter-before-downsizing-an-image
+    Parameters
+    ----------
+    affine : array-like
+        Homogeneous affine mapping output physical coordinates to input
+        physical coordinates (``p`` in ``transform_sim``).
+    input_stack_properties, output_stack_properties : dict
+        Stack properties with (at least) "origin" and "spacing".
+
+    Returns
+    -------
+    np.ndarray
+        Homogeneous affine mapping output pixel indices to input pixel
+        indices, as expected by scipy.ndimage.affine_transform.
     """
+    # (mv_graph.get_spatial_dims_from_stack_properties would import mv_graph,
+    # which imports this module)
+    spatial_dims = [
+        dim
+        for dim in spatial_image_utils.SPATIAL_DIMS
+        if dim in output_stack_properties["origin"]
+    ]
+    ndim = len(spatial_dims)
 
-    ndim = spatial_image_utils.get_ndim_from_sim(sim)
-    spatial_dims = spatial_image_utils.get_spatial_dims_from_sim(sim)
-
-    if p is None:
-        p = param_utils.identity_transform(ndim)
-
-    matrix = p[:ndim, :ndim]
-    offset = p[:ndim, ndim]
+    affine = np.asarray(affine)
+    matrix = affine[:ndim, :ndim]
+    offset = affine[:ndim, ndim]
 
     # spacing matrices
     Sx = np.diag(
         [output_stack_properties["spacing"][dim] for dim in spatial_dims]
     )
-    if input_spacing is None:
-        input_spacing = spatial_image_utils.get_spacing_from_sim(sim)
-    Sy = np.diag([input_spacing[dim] for dim in spatial_dims])
+    Sy = np.diag(
+        [input_stack_properties["spacing"][dim] for dim in spatial_dims]
+    )
 
     Ox = np.array(
         [output_stack_properties["origin"][dim] for dim in spatial_dims]
     )
-    Oy = spatial_image_utils.get_origin_from_sim(sim, asarray=True)
+    Oy = np.array(
+        [input_stack_properties["origin"][dim] for dim in spatial_dims]
+    )
 
     # scipy.ndimage.affine_transform maps output pixel coordinates back into
     # input pixel coordinates. Convert the physical transform into that pixel
@@ -82,61 +92,187 @@ def transform_sim(
     )
     offset_prime[near_integer] = nearest_integer[near_integer]
 
+    affine_in_pixels = np.eye(ndim + 1)
+    affine_in_pixels[:ndim, :ndim] = matrix_prime
+    affine_in_pixels[:ndim, ndim] = offset_prime
+
+    return affine_in_pixels
+
+
+def get_integer_translation_slices(
+    affine_in_pixels, input_shape, output_shape, order
+):
+    """
+    Slices that replace resampling by copying, if the transform allows it.
+
+    Resampling reduces to copying input pixels when the pixel affine is a
+    translation and either
+    - the translation is by whole pixels (any order: interpolation at pixel
+      centers returns the pixel values), or
+    - nearest neighbor interpolation is used (order 0, any translation).
+
+    The slices reproduce scipy.ndimage.affine_transform with mode="constant":
+    output pixel i maps to input coordinate c = i + offset, which is inside
+    the input if 0 <= c <= n - 1, and order 0 reads the input pixel
+    floor(c + 0.5).
+
+    Parameters
+    ----------
+    affine_in_pixels : np.ndarray
+        Output of ``get_affine_in_pixels``.
+    input_shape, output_shape : sequence of int
+    order : int
+        Interpolation order.
+
+    Returns
+    -------
+    (output_slices, input_slices) or None
+        Tuples of slices such that ``output[output_slices]`` equals
+        ``input[input_slices]``; all other output pixels lie outside of the
+        input. None if the transform requires resampling.
+    """
+    ndim = len(output_shape)
+    affine_in_pixels = np.asarray(affine_in_pixels)
+    offset = param_utils.translation_from_affine(affine_in_pixels)
+    # exact comparisons: get_affine_in_pixels already rounds and snaps
+    is_translation = np.array_equal(
+        affine_in_pixels[:ndim, :ndim], np.eye(ndim)
+    )
+    is_integer = np.array_equal(offset, np.round(offset))
+
+    if not is_translation or (order > 0 and not is_integer):
+        return None
+
+    output_slices, input_slices = [], []
+    for o, n_in, n_out in zip(offset, input_shape, output_shape):
+        # python ints: shapes may be unsigned numpy ints, and shifts negative
+        n_in, n_out = int(n_in), int(n_out)
+        # output pixels whose input coordinate lies within [0, n_in - 1]
+        start = max(int(np.ceil(-o)), 0)
+        stop = min(int(np.floor(n_in - 1 - o)) + 1, n_out)
+        if start >= stop:
+            # no overlap: an empty slice copies nothing
+            start = stop = 0
+        # nearest input pixel (identical to o for whole pixel translations)
+        shift = int(np.floor(o + 0.5))
+        output_slices.append(slice(start, stop))
+        input_slices.append(slice(start + shift, stop + shift))
+
+    return tuple(output_slices), tuple(input_slices)
+
+
+def transform_array(data, affine_in_pixels, output_shape, **affine_transform_kwargs):
+    """
+    Transform a numpy, cupy or dask array.
+
+    Parameters
+    ----------
+    data : array-like
+    affine_in_pixels : np.ndarray
+        Output of ``get_affine_in_pixels``.
+    output_shape : sequence of int
+    **affine_transform_kwargs
+        Passed to the backend affine_transform (e.g. order, mode, cval).
+
+    Returns
+    -------
+    array-like
+        Transformed array on the backend of the input.
+    """
+    ndim = len(output_shape)
     affine_transform_kwargs = {
-        "matrix": matrix_prime,
-        "offset": offset_prime,
-        "output_shape": tuple(
-            [output_stack_properties["shape"][dim] for dim in spatial_dims]
-        ),
+        "matrix": affine_in_pixels[:ndim, :ndim],
+        "offset": affine_in_pixels[:ndim, ndim],
+        "output_shape": tuple(output_shape),
         "mode": "constant",
         "cval": 0.0,
         "order": 1,
     } | affine_transform_kwargs
 
-    backend_data = spatial_image_utils._get_backend_data(sim)
-    input_shape = spatial_image_utils.get_shape_from_sim(sim, asarray=True)
+    # spatial shape (data of a sim may carry leading singleton t and c axes)
+    input_shape = tuple(data.shape[-ndim:])
 
-    # Skip resampling when the requested output grid samples exactly the same
-    # input pixels. We still rebuild the spatial image below so the output
-    # coordinates follow output_stack_properties, matching the resampled path.
-    is_noop = (
-        tuple(affine_transform_kwargs["output_shape"]) == tuple(input_shape)
-        and np.allclose(
-            affine_transform_kwargs["matrix"],
-            np.eye(ndim),
-            rtol=0,
-            atol=1e-10,
+    slices = None
+    if affine_transform_kwargs["mode"] == "constant":
+        slices = get_integer_translation_slices(
+            affine_in_pixels,
+            input_shape,
+            output_shape,
+            affine_transform_kwargs["order"],
         )
-        and np.allclose(
-            affine_transform_kwargs["offset"],
-            0,
-            rtol=0,
-            atol=1e-10,
-        )
-    )
 
-    if is_noop:
-        out_data = backend_data
-    elif spatial_image_utils.is_dask_backed_dataarray(sim):
-        out_data = dask_image_affine_transform(
-            backend_data,
-            **affine_transform_kwargs,
+    if slices is not None:
+        output_slices, input_slices = slices
+        # The output grid samples exactly the input pixels: return the input.
+        full = tuple(slice(0, n) for n in input_shape)
+        if tuple(output_shape) == input_shape and (
+            output_slices == input_slices == full
+        ):
+            return data
+        # Otherwise copy the overlapping region instead of resampling (numpy
+        # and cupy; dask arrays keep using dask_image below).
+        if data.ndim == ndim and not isinstance(data, da.Array):
+            xp = cp if cp is not None and isinstance(data, cp.ndarray) else np
+            out = xp.full(
+                output_shape, affine_transform_kwargs["cval"], dtype=data.dtype
+            )
+            out[output_slices] = data[input_slices]
+            return out
+
+    if isinstance(data, da.Array):
+        return dask_image_affine_transform(data, **affine_transform_kwargs)
+    elif cp is not None and isinstance(data, cp.ndarray):
+        # use cupyx.scipy.ndimage for affine transform
+        matrix = cp.asarray(affine_transform_kwargs.pop("matrix"))
+        return cupyx.scipy.ndimage.affine_transform(
+            data, matrix=matrix, **affine_transform_kwargs
         )
     else:
-        # check if sim.data is a cupy array
-        if cp is not None and isinstance(backend_data, cp.ndarray):
-            # use cupyx.scipy.ndimage for affine transform
-            matrix = cp.asarray(affine_transform_kwargs.pop("matrix"))
-            out_data = cupyx.scipy.ndimage.affine_transform(
-                backend_data,
-                matrix=matrix,
-                **affine_transform_kwargs,
-            )
-        else:
-            out_data = affine_transform(
-                backend_data,
-                **affine_transform_kwargs,
-            )
+        return affine_transform(data, **affine_transform_kwargs)
+
+
+def transform_sim(
+    sim,
+    p=None,
+    output_stack_properties=None,
+    keep_transform_keys=False,
+    input_spacing=None,
+    **affine_transform_kwargs,
+):
+    """
+    Transform a spatial image
+
+    TODO: Need to have option to low pass filter
+    before significantly reducing spacing, see
+    https://computergraphics.stackexchange.com/questions/103/do-you-need-to-use-a-lowpass-filter-before-downsizing-an-image
+    """
+
+    ndim = spatial_image_utils.get_ndim_from_sim(sim)
+    spatial_dims = spatial_image_utils.get_spatial_dims_from_sim(sim)
+
+    if p is None:
+        p = param_utils.identity_transform(ndim)
+
+    if input_spacing is None:
+        input_spacing = spatial_image_utils.get_spacing_from_sim(sim)
+
+    affine_in_pixels = get_affine_in_pixels(
+        p,
+        input_stack_properties={
+            "spacing": input_spacing,
+            "origin": spatial_image_utils.get_origin_from_sim(sim),
+        },
+        output_stack_properties=output_stack_properties,
+    )
+
+    out_data = transform_array(
+        spatial_image_utils._get_backend_data(sim),
+        affine_in_pixels,
+        output_shape=[
+            output_stack_properties["shape"][dim] for dim in spatial_dims
+        ],
+        **affine_transform_kwargs,
+    )
 
     sim = spatial_image_utils.to_spatial_image(
         out_data,
