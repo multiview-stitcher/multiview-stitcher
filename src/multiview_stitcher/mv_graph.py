@@ -298,29 +298,65 @@ def transform_halfspace(halfspace, affine):
     return HalfspaceIntersection(eqs_transformed, interior_transformed)
 
 
+def _get_axis_aligned_box_from_stack_props(stack_props):
+    """
+    Lower and upper corner of the stack in world coordinates if its transform
+    keeps it axis-aligned (no off-diagonal terms), else None.
+    """
+    if "transform" in stack_props:
+        affine = stack_props["transform"]
+        if "t" in getattr(affine, "dims", ()):
+            affine = affine.isel(t=0)
+        linear = np.asarray(affine)[:-1, :-1]
+        if np.any(linear - np.diag(np.diag(linear))):
+            return None
+    vertices = get_vertices_from_stack_props(stack_props)
+    return vertices.min(axis=0), vertices.max(axis=0)
+
+
 def get_overlap_between_pair_of_stack_props(stack_props1, stack_props2):
     """
     Get the overlap between two stack properties.
     """
+
+    # The intersection of two axis-aligned boxes is a box. Whether it is empty
+    # follows from the corners, and its center is an interior point, so the
+    # linear program below is not needed to find one. Boxes that only touch
+    # take the general path.
+    interior_point = None
+    boxes = [
+        _get_axis_aligned_box_from_stack_props(stack_props)
+        for stack_props in [stack_props1, stack_props2]
+    ]
+    if boxes[0] is not None and boxes[1] is not None:
+        lower = np.maximum(boxes[0][0], boxes[1][0])
+        upper = np.minimum(boxes[0][1], boxes[1][1])
+        if np.any(upper < lower):
+            return -1, None
+        if np.all(upper > lower):
+            interior_point = (lower + upper) / 2
 
     halfspace_eq1 = get_halfspace_equations_from_stack_props(stack_props1)
     halfspace_eq2 = get_halfspace_equations_from_stack_props(stack_props2)
 
     halfspace_eq_combined = np.concatenate([halfspace_eq1, halfspace_eq2])
 
-    # find the feasible point
-    # https://docs.scipy.org/doc/scipy/reference/generated/scipy.spatial.HalfspaceIntersection.html
-    norm_vector = np.reshape(
-        np.linalg.norm(halfspace_eq_combined[:, :-1], axis=1),
-        (halfspace_eq_combined.shape[0], 1),
-    )
+    if interior_point is not None:
+        feasible_point = interior_point
+    else:
+        # find the feasible point
+        # https://docs.scipy.org/doc/scipy/reference/generated/scipy.spatial.HalfspaceIntersection.html
+        norm_vector = np.reshape(
+            np.linalg.norm(halfspace_eq_combined[:, :-1], axis=1),
+            (halfspace_eq_combined.shape[0], 1),
+        )
 
-    c = np.zeros((halfspace_eq_combined.shape[1],))
-    c[-1] = -1
-    A = np.hstack((halfspace_eq_combined[:, :-1], norm_vector))
-    b = -halfspace_eq_combined[:, -1:]
-    res = linprog(c, A_ub=A, b_ub=b, bounds=(None, None))
-    feasible_point = res.x[:-1]
+        c = np.zeros((halfspace_eq_combined.shape[1],))
+        c[-1] = -1
+        A = np.hstack((halfspace_eq_combined[:, :-1], norm_vector))
+        b = -halfspace_eq_combined[:, -1:]
+        res = linprog(c, A_ub=A, b_ub=b, bounds=(None, None))
+        feasible_point = res.x[:-1]
 
     try:
         halfspace_intersection = HalfspaceIntersection(

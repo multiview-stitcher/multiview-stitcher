@@ -226,3 +226,84 @@ def test_prune_view_adjacency_graph():
         )
 
         assert len(g_reg.nodes) == N
+
+
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_overlap_of_axis_aligned_boxes_without_linear_program(ndim, monkeypatch):
+    """
+    The overlap of two axis-aligned views is found from their corners and
+    equals the general path's result (which finds an interior point with a
+    linear program). Rotated and touching views take the general path.
+    """
+    sdims = ["z", "y", "x"][-ndim:]
+
+    def get_stack_props(origin, angle=0.0):
+        affine = np.eye(ndim + 1)
+        affine[-3:-1, -3:-1] = [
+            [np.cos(angle), -np.sin(angle)],
+            [np.sin(angle), np.cos(angle)],
+        ]
+        return {
+            "shape": {dim: 11 for dim in sdims},
+            "spacing": {dim: 0.5 for dim in sdims},
+            "origin": dict(zip(sdims, origin)),
+            "transform": param_utils.affine_to_xaffine(affine),
+        }
+
+    n_linprog = []
+    linprog = mv_graph.linprog
+
+    def counting_linprog(*args, **kwargs):
+        n_linprog.append(1)
+        return linprog(*args, **kwargs)
+
+    monkeypatch.setattr(mv_graph, "linprog", counting_linprog)
+
+    def get_overlap(sp1, sp2, general_path=False):
+        n_linprog.clear()
+        if general_path:
+            with monkeypatch.context() as m:
+                m.setattr(
+                    mv_graph,
+                    "_get_axis_aligned_box_from_stack_props",
+                    lambda stack_props: None,
+                )
+                return mv_graph.get_overlap_between_pair_of_stack_props(
+                    sp1, sp2
+                )
+        return mv_graph.get_overlap_between_pair_of_stack_props(sp1, sp2)
+
+    sp = get_stack_props([0.0] * ndim)
+
+    # overlapping: a box with sides 5 - 1.3, 5 - 0.7 (and 5)
+    sp_overlapping = get_stack_props(([0.0] if ndim == 3 else []) + [1.3, 0.7])
+    volume, intersection = get_overlap(sp, sp_overlapping)
+    assert not n_linprog
+    assert np.isclose(volume, 3.7 * 4.3 * (5 if ndim == 3 else 1))
+    volume_general, intersection_general = get_overlap(
+        sp, sp_overlapping, general_path=True
+    )
+    assert n_linprog
+    assert np.isclose(volume, volume_general, rtol=1e-12)
+    np.testing.assert_allclose(
+        intersection.intersections,
+        intersection_general.intersections,
+        atol=1e-12,
+    )
+
+    # not overlapping
+    sp_apart = get_stack_props(([0.0] if ndim == 3 else []) + [6.0, 0.7])
+    assert get_overlap(sp, sp_apart) == (-1, None)
+    assert not n_linprog
+    assert get_overlap(sp, sp_apart, general_path=True) == (-1, None)
+
+    # touching, and rotated views: the general path, as before
+    sp_touching = get_stack_props(([0.0] if ndim == 3 else []) + [5.0, 0.7])
+    get_overlap(sp, sp_touching)
+    assert n_linprog
+    sp_rotated = get_stack_props(
+        ([0.0] if ndim == 3 else []) + [1.3, 0.7], angle=0.2
+    )
+    volume, intersection = get_overlap(sp, sp_rotated)
+    assert n_linprog
+    assert volume > 0
