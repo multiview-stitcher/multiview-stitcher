@@ -82,6 +82,7 @@ def _finalize_single(state):
     return state[0]
 
 
+@misc_utils.supports_backend_arrays
 def max_fusion(
     transformed_views,
 ):
@@ -110,6 +111,7 @@ def _update_max(state, view):
 max_fusion.reduce = FusionReducer(_init_nan, _update_max, _finalize_single)
 
 
+@misc_utils.supports_backend_arrays
 def first_view_fusion(
     transformed_views,
 ):
@@ -157,6 +159,7 @@ first_view_fusion.reduce = FusionReducer(
 )
 
 
+@misc_utils.supports_backend_arrays
 def weighted_average_fusion(
     transformed_views,
     blending_weights,
@@ -193,6 +196,7 @@ def weighted_average_fusion(
     return np.nansum(product, axis=0).astype(transformed_views[0].dtype)
 
 
+@misc_utils.supports_backend_arrays
 def simple_average_fusion(
     transformed_views,
 ):
@@ -1249,6 +1253,9 @@ def fuse(
     SpatialImage or MultiscaleSpatialImage
         Fused image.
     """
+    # fail here for an unknown or unavailable backend, not in every chunk
+    backend = misc_utils.resolve_backend(backend)
+
     if images is None:
         if sims is None:
             raise TypeError(
@@ -1926,11 +1933,8 @@ def fuse_np(
     #             translation=origins[isim],
     #         )
 
+    backend = misc_utils.resolve_backend(backend)
     if backend == "cupy":
-        if cp is None:
-            raise ImportError(
-                "CuPy is not installed. Install it to use backend='cupy'."
-            )
         sims = [
             sim.copy(data=cp.asarray(si_utils._get_backend_data(sim)))
             for sim in sims
@@ -2048,12 +2052,16 @@ def fuse_np(
                     "shape"
                 ]
 
-            fusion_weights = weights_func(**weights_func_kwargs)
+            # custom functions written for NumPy fall back to the host on
+            # other backends (with a warning) unless they are marked with
+            # supports_backend_arrays
+            fusion_weights = misc_utils.call_with_host_fallback(
+                weights_func, weights_func_kwargs
+            )
             fusion_func_kwargs["fusion_weights"] = fusion_weights
 
-        fused = func_ignore_nan_warning(
-            fusion_func,
-            **fusion_func_kwargs,
+        fused = misc_utils.call_with_host_fallback(
+            fusion_func, fusion_func_kwargs, wrapper=func_ignore_nan_warning
         )
 
         # delete references to intermediate arrays to free memory
