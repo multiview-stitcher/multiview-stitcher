@@ -4,6 +4,7 @@ import logging
 import os
 import tempfile
 
+import dask
 import dask.array as da
 import dask.config
 import matplotlib.pyplot
@@ -2048,3 +2049,185 @@ def test_register_3d_pairs_in_parallel_gives_same_result():
         return np.stack([np.asarray(p) for p in params])
 
     np.testing.assert_array_equal(run(), run(n_parallel_pairwise_regs=1))
+
+
+def _get_pairs_for_in_memory_registration(ndim, dask_backed):
+    sims = sample_data.generate_tiled_dataset(
+        ndim=ndim,
+        N_t=1,
+        N_c=1,
+        tile_size=40 if ndim == 3 else 100,
+        tiles_x=2,
+        tiles_y=2,
+        tiles_z=1,
+        overlap=12,
+    )
+    sims = [
+        spatial_image_utils.sim_sel_coords(sim.compute(), {"c": sim.coords["c"].values[0]})
+        for sim in sims
+    ]
+    if dask_backed:
+        sims = [
+            sim.chunk({dim: 30 for dim in sim.dims if dim != "t"})
+            for sim in sims
+        ]
+    msims = [msi_utils.get_msim_from_sim(sim, scale_factors=[]) for sim in sims]
+    g_reg = mv_graph.build_view_adjacency_graph_from_msims(
+        msims, transform_key=METADATA_TRANSFORM_KEY
+    )
+    return msims, [tuple(sorted(edge)) for edge in g_reg.edges]
+
+
+@pytest.mark.parametrize("ndim", [2, 3])
+@pytest.mark.parametrize("dask_backed", [False, True])
+def test_register_pair_in_memory_matches_lazy(ndim, dask_backed):
+    """
+    Small pairs are registered directly on arrays, with the same result as
+    register_pair_of_msims.
+    """
+    msims, edges = _get_pairs_for_in_memory_registration(ndim, dask_backed)
+    assert len(edges) >= 4
+
+    in_memory = [
+        registration._register_pair_in_memory_over_time(
+            msims[pair[0]],
+            msims[pair[1]],
+            transform_key=METADATA_TRANSFORM_KEY,
+        )
+        for pair in edges
+    ]
+    assert all(param_ds is not None for param_ds in in_memory)
+
+    lazy = dask.compute(
+        [
+            registration.register_pair_of_msims_over_time(
+                msims[pair[0]],
+                msims[pair[1]],
+                transform_key=METADATA_TRANSFORM_KEY,
+            )
+            for pair in edges
+        ]
+    )[0]
+
+    for param_ds_in_memory, param_ds_lazy in zip(in_memory, lazy):
+        assert param_ds_in_memory.sizes == param_ds_lazy.sizes
+        assert set(param_ds_in_memory.coords) == set(param_ds_lazy.coords)
+        for var in ["transform", "quality", "bbox"]:
+            np.testing.assert_array_equal(
+                np.asarray(param_ds_in_memory[var]),
+                np.asarray(param_ds_lazy[var]),
+            )
+    # the pairs are not trivial
+    assert any(
+        np.any(np.asarray(param_ds["transform"])[0, :ndim, ndim] != 0)
+        for param_ds in in_memory
+    )
+
+
+@pytest.mark.parametrize("registration_binning", [None, {"y": 2, "x": 2}])
+def test_compute_pairwise_registrations_uses_in_memory_path(
+    registration_binning, monkeypatch
+):
+    """Pairs that are no case for the direct path take the lazy one."""
+    msims, edges = _get_pairs_for_in_memory_registration(2, False)
+    g_reg = mv_graph.build_view_adjacency_graph_from_msims(
+        msims, transform_key=METADATA_TRANSFORM_KEY
+    )
+    n_lazy = []
+    register_pair_of_msims = registration.register_pair_of_msims
+
+    def counting(*args, **kwargs):
+        n_lazy.append(1)
+        return register_pair_of_msims(*args, **kwargs)
+
+    monkeypatch.setattr(registration, "register_pair_of_msims", counting)
+    g_reg_computed = registration.compute_pairwise_registrations(
+        msims,
+        g_reg,
+        transform_key=METADATA_TRANSFORM_KEY,
+        registration_binning=registration_binning,
+    )
+    assert len(n_lazy) == (0 if registration_binning is None else len(edges))
+    for edge in g_reg_computed.edges:
+        assert "transform" in g_reg_computed.edges[edge]
+
+
+def test_register_pair_in_memory_only_for_its_case():
+    msims, edges = _get_pairs_for_in_memory_registration(2, False)
+    msim1, msim2 = (msims[i] for i in edges[0])
+    kwargs = {
+        "transform_key": METADATA_TRANSFORM_KEY,
+        "registration_binning": None,
+        "reg_res_level": None,
+        "overlap_tolerance": None,
+        "pairwise_reg_func": registration.phase_correlation_registration,
+        "pairwise_reg_func_kwargs": None,
+    }
+    sel_t = lambda msim: msi_utils.multiscale_sel_coords(  # noqa: E731
+        msim, {"t": msi_utils.get_sim_from_msim(msim).coords["t"].values[0]}
+    )
+    msim1, msim2 = sel_t(msim1), sel_t(msim2)
+
+    assert registration._register_pair_in_memory(msim1, msim2, **kwargs) is not None
+    for changed in [
+        {"registration_binning": {"y": 2, "x": 2}},
+        {"reg_res_level": 0},
+        {"overlap_tolerance": 5.0},
+        {"pairwise_reg_func": registration.registration_ANTsPy},
+    ]:
+        assert (
+            registration._register_pair_in_memory(
+                msim1, msim2, **{**kwargs, **changed}
+            )
+            is None
+        )
+
+    # a rotated view
+    sim_rotated = msi_utils.get_sim_from_msim(msim2)
+    affine = np.array(
+        spatial_image_utils.get_affine_from_sim(
+            sim_rotated, transform_key=METADATA_TRANSFORM_KEY
+        )
+    )
+    angle = np.deg2rad(5)
+    affine[:2, :2] = [
+        [np.cos(angle), -np.sin(angle)],
+        [np.sin(angle), np.cos(angle)],
+    ]
+    spatial_image_utils.set_sim_affine(
+        sim_rotated,
+        param_utils.affine_to_xaffine(affine),
+        transform_key=METADATA_TRANSFORM_KEY,
+    )
+    msim_rotated = msi_utils.get_msim_from_sim(sim_rotated, scale_factors=[])
+    assert (
+        registration._register_pair_in_memory(msim1, msim_rotated, **kwargs)
+        is None
+    )
+
+
+def test_register_pair_does_not_change_the_kwargs_of_the_caller():
+    """
+    All pairs are passed the same pairwise_reg_func_kwargs: a pair must not
+    write its own data (e.g. its marker points) into it.
+    """
+
+    def reg_func(fixed_data, moving_data, fixed_origin, moving_origin,
+                 fixed_spacing, moving_spacing, initial_affine, option=None):
+        return {
+            "affine_matrix": param_utils.identity_transform(fixed_data.ndim),
+            "quality": 1.0,
+        }
+
+    msims, edges = _get_pairs_for_in_memory_registration(2, False)
+    kwargs = {"option": 1}
+    dask.compute(
+        registration.register_pair_of_msims_over_time(
+            msims[edges[0][0]],
+            msims[edges[0][1]],
+            transform_key=METADATA_TRANSFORM_KEY,
+            pairwise_reg_func=reg_func,
+            pairwise_reg_func_kwargs=kwargs,
+        )
+    )
+    assert kwargs == {"option": 1}

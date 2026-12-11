@@ -3,8 +3,10 @@ import itertools
 import logging
 import math
 import os
+import sys
 import tempfile
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from typing import Union
 
 import dask.array as da
@@ -1549,6 +1551,282 @@ def dispatch_pairwise_reg_func(
     return reg_result
 
 
+# Pairs with an overlap of at most this many voxels are registered directly
+# on arrays (see _register_pair_in_memory).
+IN_MEMORY_PAIR_MAX_VOXELS = 2**26
+# The number of threads that register such pairs. More do not help: the
+# registration of small pairs is mostly Python code holding the GIL.
+IN_MEMORY_PAIR_MAX_THREADS = 8
+
+
+def _in_memory_registration_possible(
+    registration_binning,
+    reg_res_level,
+    overlap_tolerance,
+    pairwise_reg_func,
+):
+    """
+    Whether the registration settings allow to register pairs directly on
+    arrays (see _register_pair_in_memory), before looking at any pair.
+    """
+    if (
+        pairwise_reg_func is not phase_correlation_registration
+        or reg_res_level is not None
+    ):
+        return False
+    if overlap_tolerance is not None and np.any(
+        np.asarray(
+            list(overlap_tolerance.values())
+            if isinstance(overlap_tolerance, dict)
+            else overlap_tolerance
+        )
+        != 0
+    ):
+        return False
+    if registration_binning is not None and any(
+        int(factor) != 1 for factor in registration_binning.values()
+    ):
+        return False
+    return True
+
+
+def _register_pair_in_memory(
+    msim1,
+    msim2,
+    transform_key,
+    registration_binning,
+    reg_res_level,
+    overlap_tolerance,
+    pairwise_reg_func,
+    pairwise_reg_func_kwargs,
+):
+    """
+    Register a small pair directly on arrays, or return None if the pair is
+    not a case for it.
+
+    Performs the same steps as ``register_pair_of_msims``
+    (overlap, crop with one pixel of margin, both crops into the pixel space
+    of the fixed view, registration, back to the coordinate system of
+    ``transform_key``), and gives the same result. Building the xarray
+    objects and the dask graph there takes longer than registering a small
+    pair, which dominates for mosaics of many tiles.
+
+    The case: phase correlation at full resolution, views placed by
+    translations only (no rotation, scaling or shear in the transform), no
+    overlap tolerance, a single time point and channel, and an overlap of at
+    most IN_MEMORY_PAIR_MAX_VOXELS voxels.
+    """
+    if not _in_memory_registration_possible(
+        registration_binning,
+        reg_res_level,
+        overlap_tolerance,
+        pairwise_reg_func,
+    ):
+        return None
+
+    sims = [msi_utils.get_sim_from_msim(msim) for msim in (msim1, msim2)]
+    sdims = spatial_image_utils.get_spatial_dims_from_sim(sims[0])
+    ndim = len(sdims)
+    if any(tuple(sim.dims) != tuple(sdims) for sim in sims):
+        return None
+
+    affines = [
+        np.asarray(
+            spatial_image_utils.get_affine_from_sim(
+                sim, transform_key=transform_key
+            ).data
+        )
+        for sim in sims
+    ]
+    if any(
+        affine.shape != (ndim + 1, ndim + 1)
+        or not np.array_equal(affine[:ndim, :ndim], np.eye(ndim))
+        for affine in affines
+    ):
+        return None
+
+    if registration_binning is None:
+        registration_binning = get_optimal_registration_binning(*sims)
+    if any(int(factor) != 1 for factor in registration_binning.values()):
+        return None
+
+    overlap_dict = _get_overlap_bboxes(
+        sims[0],
+        sims[1],
+        input_transform_key=transform_key,
+        output_transform_key=None,
+        overlap_tolerance={dim: 0.0 for dim in sdims},
+    )
+    lowers, uppers = overlap_dict["lowers"], overlap_dict["uppers"]
+
+    spacings = [
+        spatial_image_utils.get_spacing_from_sim(sim, asarray=True)
+        for sim in sims
+    ]
+    spacing = np.max(spacings, axis=0)
+    shape = np.floor(np.array(uppers[0] - lowers[0]) / spacing + 1).astype(
+        np.uint64
+    )
+    if np.prod(shape.astype(float)) > IN_MEMORY_PAIR_MAX_VOXELS:
+        return None
+
+    # crop the views to the overlap including the bounding pixels
+    # (as sim_sel_coords does: by coordinate, both ends inclusive)
+    tol = 1e-6
+    crops, crop_origins = [], []
+    for isim, sim in enumerate(sims):
+        slices, crop_origin = [], []
+        for idim, dim in enumerate(sdims):
+            coords = np.asarray(sim.coords[dim].values)
+            start = np.searchsorted(
+                coords,
+                lowers[isim][idim] - tol - spacings[isim][idim],
+                side="left",
+            )
+            stop = np.searchsorted(
+                coords,
+                uppers[isim][idim] + tol + spacings[isim][idim],
+                side="right",
+            )
+            if start >= stop:
+                return None
+            slices.append(slice(int(start), int(stop)))
+            crop_origin.append(coords[start])
+        data = spatial_image_utils.ensure_dask_backed_dataarray(
+            sim.isel(dict(zip(sdims, slices)))
+        ).data
+        crops.append(np.asarray(data))
+        crop_origins.append(crop_origin)
+
+    # transform both crops into the pixel space of the fixed view
+    # (as sims_to_intrinsic_coord_system does)
+    output_stack_properties = {
+        "origin": {dim: lowers[0][idim] for idim, dim in enumerate(sdims)},
+        "spacing": {dim: spacing[idim] for idim, dim in enumerate(sdims)},
+        "shape": {dim: shape[idim] for idim, dim in enumerate(sdims)},
+    }
+    transf_affine = np.matmul(np.linalg.inv(affines[1]), affines[0])
+    data_pixel_space = [
+        transformation.transform_array(
+            crops[isim].astype(np.float32),
+            transformation.get_affine_in_pixels(
+                [param_utils.identity_transform(ndim), transf_affine][isim],
+                input_stack_properties={
+                    "spacing": {
+                        dim: spacings[isim][idim]
+                        for idim, dim in enumerate(sdims)
+                    },
+                    "origin": {
+                        dim: crop_origins[isim][idim]
+                        for idim, dim in enumerate(sdims)
+                    },
+                },
+                output_stack_properties=output_stack_properties,
+            ),
+            output_shape=[int(n) for n in shape],
+            mode="constant",
+            cval=np.nan,
+        )
+        for isim in range(2)
+    ]
+
+    reg_result = dispatch_pairwise_reg_func(
+        pairwise_reg_func,
+        fixed_data=xr.DataArray(data_pixel_space[0], dims=sdims),
+        moving_data=xr.DataArray(data_pixel_space[1], dims=sdims),
+        skip_constant_check=False,
+        **(pairwise_reg_func_kwargs or {}),
+    )
+
+    # back to the coordinate system of transform_key (as
+    # get_affine_from_intrinsic_affine does: both crops are on the same grid
+    # and carry the transform of the fixed view)
+    data_to_world = np.matmul(
+        affines[0],
+        np.matmul(
+            param_utils.affine_from_translation(lowers[0]),
+            np.diag(list(spacing) + [1]),
+        ),
+    )
+    affine_phys = np.matmul(
+        data_to_world,
+        np.matmul(
+            np.array(reg_result["affine_matrix"]),
+            np.linalg.inv(data_to_world),
+        ),
+    )
+
+    overlap_dict_phys = _get_overlap_bboxes(
+        sims[0],
+        sims[1],
+        input_transform_key=transform_key,
+        output_transform_key=transform_key,
+        overlap_tolerance={dim: 0.0 for dim in sdims},
+    )
+    return xr.Dataset(
+        data_vars={
+            "transform": param_utils.affine_to_xaffine(affine_phys),
+            "quality": xr.DataArray(float(reg_result["quality"])),
+            "bbox": xr.DataArray(
+                [overlap_dict_phys["lowers"][0], overlap_dict_phys["uppers"][0]],
+                dims=["point_index", "dim"],
+            ),
+        }
+    )
+
+
+def _register_pair_in_memory_over_time(
+    msim1,
+    msim2,
+    transform_key=None,
+    registration_binning=None,
+    reg_res_level=None,
+    overlap_tolerance=None,
+    pairwise_reg_func=phase_correlation_registration,
+    pairwise_reg_func_kwargs=None,
+    **unused_register_kwargs,
+):
+    """
+    Apply _register_pair_in_memory to each time point of the input images,
+    as register_pair_of_msims_over_time does with register_pair_of_msims.
+    Returns None if a time point is not a case for it.
+    """
+    if not _in_memory_registration_possible(
+        registration_binning,
+        reg_res_level,
+        overlap_tolerance,
+        pairwise_reg_func,
+    ):
+        return None
+
+    msim1 = msi_utils.ensure_dim(msim1, "t")
+    msim2 = msi_utils.ensure_dim(msim2, "t")
+    t_coords = msi_utils.get_sim_from_msim(msim1).coords["t"].values
+
+    param_dss = []
+    for t in t_coords:
+        param_ds = _register_pair_in_memory(
+            msi_utils.multiscale_sel_coords(msim1, {"t": t}),
+            msi_utils.multiscale_sel_coords(msim2, {"t": t}),
+            transform_key=transform_key,
+            registration_binning=registration_binning,
+            reg_res_level=reg_res_level,
+            overlap_tolerance=overlap_tolerance,
+            pairwise_reg_func=pairwise_reg_func,
+            pairwise_reg_func_kwargs=pairwise_reg_func_kwargs,
+        )
+        if param_ds is None:
+            return None
+        param_dss.append(param_ds)
+
+    # suppress pandas future warning occuring within xarray.concat
+    with warnings.catch_warnings():
+        warnings.simplefilter(action="ignore", category=FutureWarning)
+        xp = xr.concat(param_dss, dim="t")
+
+    return xp.assign_coords({"t": t_coords})
+
+
 def register_pair_of_msims(
     msim1,
     msim2,
@@ -1607,8 +1885,9 @@ def register_pair_of_msims(
         to the moving image.
     """
 
-    if pairwise_reg_func_kwargs is None:
-        pairwise_reg_func_kwargs = {}
+    # A copy: the pair's points, origins and initial affine are written into
+    # this dict below, and all pairs are passed the same dict.
+    pairwise_reg_func_kwargs = dict(pairwise_reg_func_kwargs or {})
 
     spatial_dims = msi_utils.get_spatial_dims(msim1)
     ndim = len(spatial_dims)
@@ -2817,15 +3096,6 @@ def compute_pairwise_registrations(
             )
         return _assign_pairwise_registrations(g_reg_computed, edges, params)
 
-    params_xds = [
-        register_pair_of_msims_over_time(
-            msims[pair[0]],
-            msims[pair[1]],
-            **register_kwargs,
-        )
-        for pair in edges
-    ]
-
     # In case of 3D data, compute as many pairwise registrations at once as
     # fit into the available memory (one at a time if the memory need of the
     # registration function is not known). Ideally, registration methods
@@ -2842,6 +3112,50 @@ def compute_pairwise_registrations(
                 "Setting n_parallel_pairwise_regs to %s for 3D data",
                 n_parallel_pairwise_regs,
             )
+
+    # Small pairs are registered directly on arrays, on a few threads (see
+    # _register_pair_in_memory).
+    def register_pair_in_memory(pair):
+        return _register_pair_in_memory_over_time(
+            msims[pair[0]],
+            msims[pair[1]],
+            **register_kwargs,
+        )
+
+    # The first pair tells whether the others are tried: the pairs of a
+    # mosaic are typically all a case for it or none is (e.g. rotated
+    # views), and trying a pair takes time.
+    params_xds = [None] * len(edges)
+    if len(edges):
+        params_xds[0] = register_pair_in_memory(edges[0])
+    if params_xds[0] is not None and len(edges) > 1:
+        n_threads = min(
+            IN_MEMORY_PAIR_MAX_THREADS,
+            len(edges) - 1,
+            n_parallel_pairwise_regs or IN_MEMORY_PAIR_MAX_THREADS,
+        )
+        if n_threads > 1 and sys.platform != "emscripten":
+            with ThreadPoolExecutor(max_workers=n_threads) as executor:
+                params_xds[1:] = executor.map(
+                    register_pair_in_memory, edges[1:]
+                )
+        else:
+            params_xds[1:] = [
+                register_pair_in_memory(pair) for pair in edges[1:]
+            ]
+
+    # For the other pairs the dask graph is built, one pair after another:
+    # this is Python code holding the GIL and slower on threads.
+    params_xds = [
+        param_ds
+        if param_ds is not None
+        else register_pair_of_msims_over_time(
+            msims[pair[0]],
+            msims[pair[1]],
+            **register_kwargs,
+        )
+        for pair, param_ds in zip(edges, params_xds)
+    ]
 
     # report on how many pairwise registrations are computed in parallel
     if n_parallel_pairwise_regs is None:
