@@ -576,6 +576,116 @@ def process_output_stack_properties(
     return output_stack_properties
 
 
+def calc_output_resolution_factors(
+    output_stack_properties,
+    msims=None,
+    output_scale_factors=None,
+):
+    """
+    Downscale factors (relative to the finest output level) of each output
+    resolution level, including the finest level itself.
+
+    Parameters
+    ----------
+    output_stack_properties : dict
+        Stack properties of the finest output level.
+    msims : list of MultiscaleSpatialImage, optional
+        Input images, required for ``output_scale_factors="input"``.
+    output_scale_factors : str, list or None
+        - "input": follow the input pyramids, i.e. use the downscale factors
+          of the input with the most resolution levels. Each output level then
+          has a matching input level to be fused from.
+        - "auto": calculate levels from the output shape and physical spacing,
+          see ``msi_utils.calc_resolution_levels``.
+        - list: factors of the levels coarser than the finest one, relative to
+          the finest level, each a number (all spatial dims) or a dict per
+          spatial dim (missing dims keep the previous level's factor),
+          e.g. ``[2, 4, {"z": 4, "y": 8, "x": 8}]``.
+        - None: "input" if the inputs have more than one resolution level,
+          else "auto".
+
+    Returns
+    -------
+    list of dict
+        Downscale factor per spatial dimension for each output level.
+    """
+    spacing = output_stack_properties["spacing"]
+    sdims = list(spacing.keys())
+
+    if output_scale_factors is None:
+        has_pyramid = msims is not None and any(
+            len(msi_utils.get_sorted_scale_keys(msim)) > 1 for msim in msims
+        )
+        output_scale_factors = "input" if has_pyramid else "auto"
+
+    if isinstance(output_scale_factors, str) and output_scale_factors == "auto":
+        _, _, res_abs_factors = msi_utils.calc_resolution_levels(
+            output_stack_properties["shape"], spacing=spacing
+        )
+        return res_abs_factors
+
+    if isinstance(output_scale_factors, str) and output_scale_factors == "input":
+        # The input with the most levels defines the factors. Inputs with
+        # other pyramids are fused from their finest-enough level.
+        msim = max(msims, key=lambda m: len(msi_utils.get_sorted_scale_keys(m)))
+        input_spacings = [
+            si_utils.get_spacing_from_sim(msim[scale_key]["image"])
+            for scale_key in msi_utils.get_sorted_scale_keys(msim)
+        ]
+        output_scale_factors = [
+            {dim: s[dim] / input_spacings[0][dim] for dim in sdims}
+            for s in input_spacings[1:]
+        ]
+    elif isinstance(output_scale_factors, str):
+        raise ValueError(
+            'output_scale_factors must be "input", "auto", a list or None, '
+            f"got {output_scale_factors!r}."
+        )
+
+    res_abs_factors = [{dim: 1 for dim in sdims}]
+    for level_factors in output_scale_factors:
+        if not isinstance(level_factors, dict):
+            level_factors = {dim: level_factors for dim in sdims}
+        factors = {**res_abs_factors[-1], **level_factors}
+        # keep exact (integer) factors, e.g. for spacings rounded in metadata
+        factors = {
+            dim: round(f) if np.isclose(f, round(f)) else f
+            for dim, f in factors.items()
+        }
+        previous = res_abs_factors[-1]
+        if any(factors[dim] < previous[dim] for dim in sdims) or factors == previous:
+            raise ValueError(
+                "Each output resolution level must be coarser than the "
+                f"previous one, got factors {res_abs_factors[1:] + [factors]}."
+            )
+        res_abs_factors.append(factors)
+
+    return res_abs_factors
+
+
+def get_downscaled_stack_properties(stack_properties, factors):
+    """
+    Stack properties of a resolution level downscaled by ``factors``.
+
+    Pixel centers follow the OME-Zarr convention for downscaled levels: the
+    first pixel of a level covers the first ``factor`` pixels of the finest
+    level.
+    """
+    spacing = stack_properties["spacing"]
+    return {
+        "shape": {
+            dim: max(int(size // factors[dim]), 1)
+            for dim, size in stack_properties["shape"].items()
+        },
+        "spacing": {dim: spacing[dim] * factors[dim] for dim in spacing},
+        "origin": {
+            dim: stack_properties["origin"][dim]
+            + (factors[dim] - 1) * spacing[dim] / 2
+            for dim in spacing
+        },
+    }
+
+
 def _get_ordered_param_matrices(sparams, sdims):
     """
     Return the affines as one array of shape (n_views, ndim + 1, ndim + 1).
@@ -1140,6 +1250,7 @@ def fuse(
     batch_options: dict | None = None,
     backend: str | None = None,
     output_on_backend: bool = False,
+    output_scale_factors: str | list | None = None,
     sims: list | None = None,
 ):
     """
@@ -1150,8 +1261,8 @@ def fuse(
     input list of images, which can additionally contain C and T dimensions.
     Inputs may be either all SpatialImages or all MultiscaleSpatialImages.
     When fusing MultiscaleSpatialImages lazily, the returned object is also
-    multiscale and each output resolution is fused from a suitable input
-    resolution level.
+    multiscale (see ``output_scale_factors``) and each output resolution is
+    fused from the coarsest input resolution level that is still fine enough.
 
     Parameters
     ----------
@@ -1244,6 +1355,24 @@ def fuse(
         If True, keep each fused chunk on the selected compute backend for
         lazy, non-Zarr output. By default False, which converts CuPy-backed
         results to NumPy before returning them.
+    output_scale_factors : str, list or None, optional
+        Resolution levels of a lazily fused MultiscaleSpatialImage:
+        - None (default): follow the input pyramids for
+          MultiscaleSpatialImage inputs ("auto" if they have a single level),
+          and return a single SpatialImage for SpatialImage inputs.
+        - "input": follow the input pyramids (of the input with the most
+          levels), so that each output level is fused from a matching input
+          level. Requires MultiscaleSpatialImage inputs.
+        - "auto": calculate the levels from the output shape and physical
+          spacing (``msi_utils.calc_resolution_levels``).
+        - list: downscale factors of the levels coarser than the finest one,
+          relative to the finest level (not to the previous one). Each entry
+          is a number (all spatial dims) or a dict per spatial dim, missing
+          dims keeping the previous level's factor, e.g.
+          ``[2, 4, {"z": 4, "y": 8, "x": 8}]``.
+        A value other than None for SpatialImage inputs returns a
+        MultiscaleSpatialImage whose levels are all fused from the inputs.
+        Not supported together with ``output_zarr_url``.
     Returns
     -------
     SpatialImage or MultiscaleSpatialImage
@@ -1277,6 +1406,26 @@ def fuse(
             "All input images must be of the same kind: either all SpatialImages "
             "or all MultiscaleSpatialImages."
         )
+
+    if output_scale_factors is not None:
+        if output_zarr_url is not None:
+            # The (OME-)Zarr output builds its pyramid by downsampling the
+            # fused image, see ngff_utils.write_sim_to_ome_zarr.
+            raise NotImplementedError(
+                "output_scale_factors is not supported with output_zarr_url."
+            )
+        if not all(input_is_msim):
+            if isinstance(output_scale_factors, str) and output_scale_factors == "input":
+                raise ValueError(
+                    'output_scale_factors="input" requires '
+                    "MultiscaleSpatialImage inputs."
+                )
+            # Single-level msims: all output levels are fused from the inputs.
+            images = [
+                msi_utils.get_msim_from_sim(sim, scale_factors=[])
+                for sim in images
+            ]
+            input_is_msim = [True] * len(images)
 
     if all(input_is_msim):
         msims = images
@@ -1345,29 +1494,17 @@ def fuse(
 
             return msi_utils.get_msim_from_sim(fused, scale_factors=[])
 
-        res_shapes, _, res_abs_factors = msi_utils.calc_resolution_levels(
-            scale0_output_stack_properties["shape"],
+        res_abs_factors = calc_output_resolution_factors(
+            scale0_output_stack_properties,
+            msims=msims,
+            output_scale_factors=output_scale_factors,
         )
 
         fused_sims = []
-        for shape, abs_factors in zip(res_shapes, res_abs_factors):
-            # Match the center-of-pixel origin convention used by OME-Zarr
-            # output for downsampled levels.
-            curr_output_stack_properties = {
-                "shape": shape,
-                "spacing": {
-                    dim: scale0_output_stack_properties["spacing"][dim]
-                    * abs_factors[dim]
-                    for dim in shape
-                },
-                "origin": {
-                    dim: scale0_output_stack_properties["origin"][dim]
-                    + (abs_factors[dim] - 1)
-                    * scale0_output_stack_properties["spacing"][dim]
-                    / 2
-                    for dim in shape
-                },
-            }
+        for abs_factors in res_abs_factors:
+            curr_output_stack_properties = get_downscaled_stack_properties(
+                scale0_output_stack_properties, abs_factors
+            )
             # Fuse each output level from the coarsest input data that is
             # still fine enough.
             curr_sims = [
