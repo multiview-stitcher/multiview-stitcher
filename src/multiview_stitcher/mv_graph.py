@@ -23,6 +23,29 @@ from skimage.filters import threshold_otsu
 from multiview_stitcher import misc_utils, msi_utils, transformation
 from multiview_stitcher import spatial_image_utils as si_utils
 
+# Default of get_overlaps_in_process_max_pairs. None: no limit.
+OVERLAPS_IN_PROCESS_MAX_PAIRS = None
+
+
+def get_overlaps_in_process_max_pairs():
+    """
+    Number of pairs of views up to which build_view_adjacency_graph computes
+    the overlaps in the calling process instead of in worker processes.
+    None means no limit: the overlaps are always computed in the calling
+    process.
+
+    An overlap takes about a millisecond. Starting the worker processes and
+    sending them the pairs takes longer than that per pair: for mosaics of
+    25 to 10000 views (72 to 60000 pairs, 2D and 3D, axis-aligned and
+    rotated) the calling process was 1.1 to 18 times faster on a machine
+    with 64 cores.
+
+    For now this returns one value, OVERLAPS_IN_PROCESS_MAX_PAIRS, which can
+    be changed. It is the place for a rule that takes the machine or the
+    views into account.
+    """
+    return OVERLAPS_IN_PROCESS_MAX_PAIRS
+
 BoundingBox = dict[str, dict[str, Union[float, int]]]
 
 logger = logging.getLogger(__name__)
@@ -30,6 +53,34 @@ logger = logging.getLogger(__name__)
 
 class NotEnoughOverlapError(Exception):
     pass
+
+
+def _compute_overlaps_with_dask(stack_props_pairs):
+    """Overlaps of many pairs of views, in worker processes if possible."""
+    overlap_results = [
+        delayed(get_overlap_between_pair_of_stack_props)(
+            stack_props1, stack_props2
+        )
+        for stack_props1, stack_props2 in stack_props_pairs
+    ]
+
+    # multithreading doesn't improve performance here (need to check whether
+    # this is still true after removing Geometry3D). Using multiprocessing instead.
+    use_processes = (
+        "scheduler" not in dask.config.config
+        and misc_utils.supports_process_scheduler()
+    )
+
+    if use_processes:
+        try:
+            return compute(overlap_results, scheduler="processes")[0]
+        except Exception:  # noqa: BLE001
+            # The process scheduler is an optimisation, not a requirement:
+            # spawning can fail for reasons ranging from an unavailable start
+            # method to a daemonic parent process. The default scheduler
+            # computes the same result.
+            return compute(overlap_results)[0]
+    return compute(overlap_results)[0]
 
 
 def build_view_adjacency_graph_from_msims(
@@ -144,39 +195,25 @@ def build_view_adjacency_graph_from_msims(
 
                 pairs.append((iview, close_view))
 
-    overlap_results = []
-    for pair in pairs:
-        # For rotated views the overlap of (a, b) can differ from that of
-        # (b, a) in the last digits. Each pair used to be computed in both
-        # directions, the edge keeping the value of the second one: this
-        # direction is kept.
-        first, second = pair[::-1] if pairs_from_proximity else pair
-        overlap_result = delayed(get_overlap_between_pair_of_stack_props)(
-            stack_propss[first],
-            stack_propss[second],
-        )
-        overlap_results.append(overlap_result)
+    # For rotated views the overlap of (a, b) can differ from that of
+    # (b, a) in the last digits. Each pair used to be computed in both
+    # directions, the edge keeping the value of the second one: this
+    # direction is kept.
+    stack_props_pairs = [
+        (stack_propss[pair[1]], stack_propss[pair[0]])
+        if pairs_from_proximity
+        else (stack_propss[pair[0]], stack_propss[pair[1]])
+        for pair in pairs
+    ]
 
-    # multithreading doesn't improve performance here (need to check whether
-    # this is still true after removing Geometry3D). Using multiprocessing instead.
-    use_processes = (
-        "scheduler" not in dask.config.config
-        and misc_utils.supports_process_scheduler()
-    )
-
-    if use_processes:
-        try:
-            overlap_results = compute(overlap_results, scheduler="processes")[
-                0
-            ]
-        except Exception:  # noqa: BLE001
-            # The process scheduler is an optimisation, not a requirement:
-            # spawning can fail for reasons ranging from an unavailable start
-            # method to a daemonic parent process. The default scheduler
-            # computes the same result.
-            overlap_results = compute(overlap_results)[0]
+    max_pairs_in_process = get_overlaps_in_process_max_pairs()
+    if max_pairs_in_process is None or len(pairs) <= max_pairs_in_process:
+        overlap_results = [
+            get_overlap_between_pair_of_stack_props(stack_props1, stack_props2)
+            for stack_props1, stack_props2 in stack_props_pairs
+        ]
     else:
-        overlap_results = compute(overlap_results)[0]
+        overlap_results = _compute_overlaps_with_dask(stack_props_pairs)
 
     for pair, overlap_result in zip(pairs, overlap_results):
         overlap_area = overlap_result[0]

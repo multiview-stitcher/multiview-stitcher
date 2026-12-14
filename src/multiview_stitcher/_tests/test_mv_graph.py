@@ -374,3 +374,49 @@ def test_view_adjacency_graph_computes_each_pair_once(rotated, monkeypatch):
     assert set(g.edges) == set(g_both.edges)
     for view1, view2, overlap in g.edges(data="overlap"):
         assert overlap == g_both.edges[view1, view2]["overlap"]
+
+
+def test_view_adjacency_graph_overlaps_in_process_or_with_dask(monkeypatch):
+    """
+    Up to get_overlaps_in_process_max_pairs() pairs the overlaps are computed
+    in the calling process, above that with dask. Both give the same graph.
+    By default there is no limit.
+    """
+    sims = sample_data.generate_tiled_dataset(
+        ndim=2, N_t=1, N_c=1, tile_size=20, tiles_x=3, tiles_y=3, overlap=4
+    )
+    msims = [
+        msi_utils.get_msim_from_sim(sim, scale_factors=[]) for sim in sims
+    ]
+
+    with_dask = []
+    compute_overlaps_with_dask = mv_graph._compute_overlaps_with_dask
+
+    def recording_compute_overlaps_with_dask(stack_props_pairs):
+        with_dask.append(len(stack_props_pairs))
+        return compute_overlaps_with_dask(stack_props_pairs)
+
+    monkeypatch.setattr(
+        mv_graph,
+        "_compute_overlaps_with_dask",
+        recording_compute_overlaps_with_dask,
+    )
+
+    assert mv_graph.get_overlaps_in_process_max_pairs() is None
+
+    graphs = {}
+    for max_pairs in [None, 20, 19]:
+        monkeypatch.setattr(
+            mv_graph, "OVERLAPS_IN_PROCESS_MAX_PAIRS", max_pairs
+        )
+        graphs[max_pairs] = mv_graph.build_view_adjacency_graph_from_msims(
+            msims, transform_key=METADATA_TRANSFORM_KEY
+        )
+
+    # the 3x3 grid has 20 pairs of neighbours: only the limit of 19 uses dask
+    assert with_dask == [20]
+    for max_pairs in [None, 20]:
+        assert list(graphs[max_pairs].edges(data="overlap")) == list(
+            graphs[19].edges(data="overlap")
+        )
+    assert len(graphs[20].edges) == 20
