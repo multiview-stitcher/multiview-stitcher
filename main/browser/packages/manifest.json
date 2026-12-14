@@ -1,9 +1,9 @@
 {
-  "wheel": "multiview_stitcher-0.1.66.dev12+ga0dae69e4-py3-none-any.whl",
-  "sha256": "7871ab3824ac1958f4ba4f9dafd752cef130d1174b49901f99e3d651a8e684e7",
-  "build": "785f1f5221f9",
+  "wheel": "multiview_stitcher-0.1.66.dev15+g6b8836371-py3-none-any.whl",
+  "sha256": "e072652092cd090b1c1e6b1da46f877d172cec7c91bd31cb517a9bd7be399e79",
+  "build": "cf8e8df5f40f",
   "pyodide_lock": "pyodide-lock.json",
-  "size": 2405812,
+  "size": 2408439,
   "pyodide_version": "314.0.4",
   "browser_dependencies": [
     "dask[array]!=2025.11.0",

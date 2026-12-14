@@ -329,6 +329,17 @@
       SpatialImage vs MultiscaleSpatialImage inputs
     </span>
 </a>
+<nav aria-label="SpatialImage vs MultiscaleSpatialImage inputs" class="md-nav">
+<ul class="md-nav__list">
+<li class="md-nav__item">
+<a class="md-nav__link" href="#output-resolution-levels">
+<span class="md-ellipsis">
+      Output resolution levels
+    </span>
+</a>
+</li>
+</ul>
+</nav>
 </li>
 <li class="md-nav__item">
 <a class="md-nav__link" href="#fusion-methods">
@@ -713,6 +724,17 @@
       SpatialImage vs MultiscaleSpatialImage inputs
     </span>
 </a>
+<nav aria-label="SpatialImage vs MultiscaleSpatialImage inputs" class="md-nav">
+<ul class="md-nav__list">
+<li class="md-nav__item">
+<a class="md-nav__link" href="#output-resolution-levels">
+<span class="md-ellipsis">
+      Output resolution levels
+    </span>
+</a>
+</li>
+</ul>
+</nav>
 </li>
 <li class="md-nav__item">
 <a class="md-nav__link" href="#fusion-methods">
@@ -893,6 +915,11 @@
 <td>Width of the cosine blending zone near tile boundaries, in physical units per dimension</td>
 </tr>
 <tr>
+<td><code>output_scale_factors</code></td>
+<td><code>None</code></td>
+<td>Resolution levels of a fused <code>MultiscaleSpatialImage</code>: <code>"input"</code>, <code>"auto"</code> or a list of factors (see below)</td>
+</tr>
+<tr>
 <td><code>output_zarr_url</code></td>
 <td><code>None</code></td>
 <td>If set, fuse directly to a Zarr store and return a store-backed <code>SpatialImage</code> (recommended for large datasets)</td>
@@ -923,10 +950,10 @@ call.</p>
 <li>If the input is a list of <code>sim</code> objects, lazy fusion returns one fused
   <code>SpatialImage</code>.</li>
 <li>If the input is a list of <code>msim</code> objects and <code>output_zarr_url</code> is not set,
-  lazy fusion returns a fused <code>MultiscaleSpatialImage</code>. Output resolution
-  levels are calculated with <code>msi_utils.calc_resolution_levels</code>, and each
-  output level is fused from the coarsest input level that is still fine enough
-  for that output spacing.</li>
+  lazy fusion returns a fused <code>MultiscaleSpatialImage</code>. By default its
+  resolution levels follow the input pyramids, and each output level is fused
+  from the coarsest input level that is still fine enough for that output
+  spacing (see <code>output_scale_factors</code> below).</li>
 <li>If <code>output_zarr_url</code> is set, fusion streams one output image to disk and
     returns a store-backed <code>SpatialImage</code>. For <code>msim</code> inputs, the input level is
     selected from the requested output spacing, and the returned object remains
@@ -937,6 +964,39 @@ call.</p>
 </ul>
 <p>Use <code>msi_utils.get_sim_from_msim(msim, scale="scale0")</code> only when you
 explicitly want to force fusion from one resolution level.</p>
+<h3 id="output-resolution-levels">Output resolution levels</h3>
+<p><code>output_scale_factors</code> sets the levels of a lazily fused
+<code>MultiscaleSpatialImage</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Value</th>
+<th>Output levels</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>None</code> (default)</td>
+<td><code>"input"</code> for <code>msim</code> inputs (<code>"auto"</code> if they have a single level); a single <code>SpatialImage</code> for <code>sim</code> inputs</td>
+</tr>
+<tr>
+<td><code>"input"</code></td>
+<td>Follow the input pyramids, so every output level is fused from a matching input level (fastest)</td>
+</tr>
+<tr>
+<td><code>"auto"</code></td>
+<td>Calculated from the output shape and physical spacing: anisotropic dimensions are downsampled until isotropic, then all together</td>
+</tr>
+<tr>
+<td>list</td>
+<td>Downscale factors of the levels coarser than the finest one, relative to the finest level (not the previous one). Each entry is a number for all spatial dimensions or a dict per dimension, e.g. <code>[2, 4, {"z": 4, "y": 8, "x": 8}]</code>. Missing dimensions keep the previous level's factor</td>
+</tr>
+</tbody>
+</table>
+<p>A value other than <code>None</code> also works for <code>sim</code> inputs and then returns a
+<code>MultiscaleSpatialImage</code> fused from the full-resolution inputs. It is not
+supported with <code>output_zarr_url</code>, whose OME-Zarr pyramid is downsampled from
+the written image.</p>
 <hr/>
 <h2 id="fusion-methods">Fusion methods</h2>
 <p>Pass a fusion function via <code>fusion_func</code>:</p>
