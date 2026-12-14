@@ -1,3 +1,4 @@
+import dask
 import numpy as np
 import pytest
 from dask import compute, delayed
@@ -307,3 +308,69 @@ def test_overlap_of_axis_aligned_boxes_without_linear_program(ndim, monkeypatch)
     volume, intersection = get_overlap(sp, sp_rotated)
     assert n_linprog
     assert volume > 0
+
+
+@pytest.mark.parametrize("rotated", [False, True])
+def test_view_adjacency_graph_computes_each_pair_once(rotated, monkeypatch):
+    """
+    Neighbouring views are found in both directions, but the overlap of each
+    pair is computed once. The graph equals the one obtained by computing
+    both directions, as was done before (the edge kept the value of the
+    second direction, which for rotated views can differ in the last digits).
+    """
+    sims = sample_data.generate_tiled_dataset(
+        ndim=2, N_t=1, N_c=1, tile_size=20, tiles_x=3, tiles_y=3, overlap=4
+    )
+    if rotated:
+        for isim, sim in enumerate(sims):
+            angle = 0.01 * (isim - 4)
+            affine = np.eye(3)
+            affine[:2, :2] = [
+                [np.cos(angle), -np.sin(angle)],
+                [np.sin(angle), np.cos(angle)],
+            ]
+            spatial_image_utils.set_sim_affine(
+                sim,
+                param_utils.affine_to_xaffine(affine),
+                transform_key=METADATA_TRANSFORM_KEY,
+                base_transform_key=METADATA_TRANSFORM_KEY,
+            )
+    msims = [
+        msi_utils.get_msim_from_sim(sim, scale_factors=[]) for sim in sims
+    ]
+
+    calls = []
+    get_overlap = mv_graph.get_overlap_between_pair_of_stack_props
+
+    def counting_get_overlap(*args, **kwargs):
+        calls.append(1)
+        return get_overlap(*args, **kwargs)
+
+    monkeypatch.setattr(
+        mv_graph,
+        "get_overlap_between_pair_of_stack_props",
+        counting_get_overlap,
+    )
+
+    with dask.config.set(scheduler="synchronous"):
+        g = mv_graph.build_view_adjacency_graph_from_msims(
+            msims, transform_key=METADATA_TRANSFORM_KEY
+        )
+        n_calls = len(calls)
+
+        # both directions of every pair, the second one last
+        n_views = len(msims)
+        both_directions = [
+            (i, j) for i in range(n_views) for j in range(n_views) if i != j
+        ]
+        g_both = mv_graph.build_view_adjacency_graph_from_msims(
+            msims, transform_key=METADATA_TRANSFORM_KEY, pairs=both_directions
+        )
+
+    # 12 direct neighbours and 8 diagonal ones in a 3x3 grid
+    assert len(g.edges) == 20
+    assert n_calls <= n_views * (n_views - 1) // 2
+
+    assert set(g.edges) == set(g_both.edges)
+    for view1, view2, overlap in g.edges(data="overlap"):
+        assert overlap == g_both.edges[view1, view2]["overlap"]

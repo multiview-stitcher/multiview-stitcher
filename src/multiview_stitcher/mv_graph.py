@@ -100,6 +100,7 @@ def build_view_adjacency_graph_from_msims(
         g, dict(enumerate(stack_propss)), name="stack_props"
     )
 
+    pairs_from_proximity = pairs is None
     if pairs is None:
         # calculate overlap between pairs of views that are close to each other
         # (closer than the maximum diameter of the views)
@@ -130,23 +131,29 @@ def build_view_adjacency_graph_from_msims(
 
         tree = cKDTree(sim_centers)
 
-        # get all pairs of views that are close to each other
+        # get all pairs of views that are close to each other, each pair once
+        # (being close is mutual, and the graph is undirected)
         pairs = []
         for iview in range(len(msims)):
             close_views = tree.query_ball_point(
                 sim_centers[iview], max_diameter + 1
             )
             for close_view in close_views:
-                if iview == close_view:
+                if close_view <= iview:
                     continue
 
                 pairs.append((iview, close_view))
 
     overlap_results = []
     for pair in pairs:
+        # For rotated views the overlap of (a, b) can differ from that of
+        # (b, a) in the last digits. Each pair used to be computed in both
+        # directions, the edge keeping the value of the second one: this
+        # direction is kept.
+        first, second = pair[::-1] if pairs_from_proximity else pair
         overlap_result = delayed(get_overlap_between_pair_of_stack_props)(
-            stack_propss[pair[0]],
-            stack_propss[pair[1]],
+            stack_propss[first],
+            stack_propss[second],
         )
         overlap_results.append(overlap_result)
 
