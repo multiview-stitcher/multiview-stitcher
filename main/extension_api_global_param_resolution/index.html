@@ -1628,7 +1628,10 @@ params for each node are concatenated along <code>t</code> in the output of
 <code>registration.register</code>.</p>
 <p><code>reference_view</code> is passed to the resolver (via <code>groupwise_resolution_kwargs</code>
 in <code>registration.register</code>) and can be used to fix one node as a reference in
-the component.</p>
+the component.
+If the user passes a collection of views (one per connected component), the
+resolver still receives a single node: the member contained in the component
+it is called for, or <code>None</code> if there is none.</p>
 <p><code>groupwise_resolution</code> returns <code>edge_residuals</code> and <code>used_edges</code> as dicts keyed by timepoint index (not the coordinate values). <code>edge_residuals</code> maps edge tuples to RMS residuals computed for all registration edges before pruning, and <code>used_edges</code> contains the edge set used per timepoint.</p>
 
 
