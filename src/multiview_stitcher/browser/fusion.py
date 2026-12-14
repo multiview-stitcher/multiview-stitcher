@@ -84,30 +84,16 @@ def plan_levels(msims, options):
         transform_key=options.transform_key,
     )
 
-    res_shapes, _, res_abs_factors = msi_utils.calc_resolution_levels(
-        scale0_properties["shape"],
+    # Default output levels of `fuse`: those of the input pyramids.
+    res_abs_factors = core_fusion.calc_output_resolution_factors(
+        scale0_properties, msims=msims
     )
 
     levels = []
-    for index, (shape, abs_factors) in enumerate(
-        zip(res_shapes, res_abs_factors)
-    ):
-        properties = {
-            "shape": {dim: int(size) for dim, size in shape.items()},
-            "spacing": {
-                dim: scale0_properties["spacing"][dim] * abs_factors[dim]
-                for dim in shape
-            },
-            # Match the centre-of-pixel origin convention that OME-Zarr output
-            # uses for downsampled levels.
-            "origin": {
-                dim: scale0_properties["origin"][dim]
-                + (abs_factors[dim] - 1)
-                * scale0_properties["spacing"][dim]
-                / 2
-                for dim in shape
-            },
-        }
+    for index, abs_factors in enumerate(res_abs_factors):
+        properties = core_fusion.get_downscaled_stack_properties(
+            scale0_properties, abs_factors
+        )
 
         # Fuse each output level from the coarsest input level that is still
         # fine enough, exactly as `fuse` does.
