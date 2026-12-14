@@ -1,5 +1,6 @@
 import dask.array as da
 import numpy as np
+import scipy
 from dask_image.ndinterp import affine_transform as dask_image_affine_transform
 from scipy.ndimage import affine_transform
 
@@ -10,6 +11,11 @@ try:
     import cupyx.scipy.ndimage
 except ImportError:
     cp = None
+
+# scipy < 1.16 warns on every affine_transform call with a 1-D matrix
+SCIPY_QUIET_1D_MATRIX = tuple(
+    int(v) for v in scipy.__version__.split(".")[:2]
+) >= (1, 16)
 
 
 def get_affine_in_pixels(
@@ -161,6 +167,26 @@ def get_integer_translation_slices(
     return tuple(output_slices), tuple(input_slices)
 
 
+def diagonal_or_matrix(matrix):
+    """
+    The diagonal of a square matrix without off-diagonal terms, else the
+    matrix.
+
+    scipy.ndimage.affine_transform (and cupyx's) take a 1-D matrix as a
+    diagonal matrix and then use a zoom/shift kernel instead of the general
+    geometric transform. The results are the same up to float rounding.
+    """
+    if matrix is None:
+        return matrix
+    m = matrix.get() if hasattr(matrix, "get") else np.asarray(matrix)
+    if m.ndim != 2 or m.shape[0] != m.shape[1]:
+        return matrix
+    d = np.diagonal(m).copy()
+    if np.any(m != np.diag(d)):
+        return matrix
+    return d
+
+
 def transform_array(data, affine_in_pixels, output_shape, **affine_transform_kwargs):
     """
     Transform a numpy, cupy or dask array.
@@ -221,7 +247,21 @@ def transform_array(data, affine_in_pixels, output_shape, **affine_transform_kwa
 
     if isinstance(data, da.Array):
         return dask_image_affine_transform(data, **affine_transform_kwargs)
-    elif cp is not None and isinstance(data, cp.ndarray):
+
+    is_cupy = cp is not None and isinstance(data, cp.ndarray)
+
+    # Without rotation or shear, pass the diagonal: scipy and cupyx then
+    # resample with zoom/shift instead of the general geometric transform,
+    # which gives the same values (up to float rounding) faster for orders 0
+    # and 1 (3x and 1.4x with scipy). It is slower for order 3.
+    if affine_transform_kwargs["order"] <= 1 and (
+        is_cupy or SCIPY_QUIET_1D_MATRIX
+    ):
+        affine_transform_kwargs["matrix"] = diagonal_or_matrix(
+            affine_transform_kwargs["matrix"]
+        )
+
+    if is_cupy:
         # use cupyx.scipy.ndimage for affine transform
         matrix = cp.asarray(affine_transform_kwargs.pop("matrix"))
         return cupyx.scipy.ndimage.affine_transform(

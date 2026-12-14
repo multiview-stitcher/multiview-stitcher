@@ -1,3 +1,5 @@
+import warnings
+
 import dask.array as da
 import numpy as np
 import pytest
@@ -76,7 +78,12 @@ def test_transform_sim_centers_large_origins_and_preserves_small_scale(
     )
 
     # The near-identity scale is genuine and must not be snapped to one.
-    assert captured["matrix"][1, 1] == 1.0 + scale_change
+    # (a matrix without rotation or shear is passed as its diagonal)
+    if transformation.SCIPY_QUIET_1D_MATRIX:
+        assert captured["matrix"].shape == (2,)
+        assert captured["matrix"][1] == 1.0 + scale_change
+    else:
+        assert captured["matrix"][1, 1] == 1.0 + scale_change
 
     # Centered arithmetic retains the small residual encoded by the affine;
     # evaluating A * origin + offset - origin directly rounds it to zero.
@@ -127,3 +134,61 @@ def test_transform_array_copies_translations_like_scipy(order):
             data, affine_in_pixels, output_shape, order=order, cval=np.nan
         )
         np.testing.assert_array_equal(result, expected)
+
+
+@pytest.mark.parametrize("order", [0, 1, 3])
+def test_transform_array_diagonal_matches_full_matrix(order, monkeypatch):
+    # (orders 0 and 1 use the diagonal; order 3 keeps the full matrix)
+    # Scaling plus translation (no rotation or shear) is passed to scipy as
+    # the diagonal; the result must equal scipy with the full matrix.
+    rng = np.random.default_rng(0)
+    data = rng.random((11, 13, 9)).astype(np.float32)
+    output_shape = (10, 15, 8)
+    affine_in_pixels = np.eye(4)
+    affine_in_pixels[:3, :3] = np.diag([0.8, 1.25, 1.0])
+    affine_in_pixels[:3, 3] = [0.3, -1.7, 2.2]
+
+    expected = affine_transform(
+        data,
+        affine_in_pixels[:3, :3],
+        affine_in_pixels[:3, 3],
+        output_shape=output_shape,
+        order=order,
+        mode="constant",
+        cval=0.0,
+    )
+
+    captured = {}
+
+    def capture(data, **kwargs):
+        captured["matrix"] = kwargs["matrix"]
+        return affine_transform(data, **kwargs)
+
+    monkeypatch.setattr(transformation, "affine_transform", capture)
+    result = transformation.transform_array(
+        data, affine_in_pixels, output_shape, order=order
+    )
+    diagonal = order <= 1 and transformation.SCIPY_QUIET_1D_MATRIX
+    assert np.asarray(captured["matrix"]).shape == (
+        (3,) if diagonal else (3, 3)
+    )
+    np.testing.assert_allclose(result, expected, rtol=1e-6, atol=1e-6)
+
+
+def test_transform_array_diagonal_does_not_warn():
+    # (scipy < 1.16 warns about 1-D matrices: keep the full matrix there)
+    data = np.ones((6, 7), dtype=np.float32)
+    affine_in_pixels = np.eye(3)
+    affine_in_pixels[:2, :2] = np.diag([0.9, 1.1])
+    affine_in_pixels[:2, 2] = [0.5, -0.25]
+    with warnings.catch_warnings(record=True) as caught:
+        transformation.transform_array(data, affine_in_pixels, (5, 6))
+    assert not [w for w in caught if "1-D array" in str(w.message)]
+
+
+def test_diagonal_or_matrix_keeps_rotations():
+    rotation = np.array([[0.0, -1.0], [1.0, 0.0]])
+    assert transformation.diagonal_or_matrix(rotation) is rotation
+    np.testing.assert_array_equal(
+        transformation.diagonal_or_matrix(np.diag([2.0, 0.5])), [2.0, 0.5]
+    )
