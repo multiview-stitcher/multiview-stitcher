@@ -368,7 +368,11 @@ def optimize_bead_subgraph(
 
                 if curr_node != ref_node:
                     if is_translation:
-                        translation = np.mean(adj_pts - node_pts, axis=0)
+                        # the mean, as np.mean computes it, without its
+                        # per-call overhead
+                        translation = np.add.reduce(
+                            adj_pts - node_pts, axis=0
+                        ) / len(node_pts)
                         _update_mat[:ndim, ndim] = translation
                         new_affines[curr_node] = (
                             _update_mat @ new_affines[curr_node]
@@ -390,7 +394,11 @@ def optimize_bead_subgraph(
                 pts2 = np.einsum(
                     "eij,ebj->ebi", new_affines[edge_node2_idx], edge_b2_h
                 )[:, :, :-1]
-                per_edge_residuals = list(np.linalg.norm(pts1 - pts2, axis=2))
+                residuals = np.linalg.norm(pts1 - pts2, axis=2)
+                per_edge_residuals = list(residuals)
+                # the same values as the per-edge calls below
+                per_edge_mean_residuals = np.mean(residuals, axis=1)
+                max_residual = np.max(residuals)
             else:
                 per_edge_residuals = [
                     np.linalg.norm(
@@ -403,16 +411,15 @@ def optimize_bead_subgraph(
                     )
                 ]
 
-            mean_residuals.append(
-                np.mean([np.mean(r) for r in per_edge_residuals])
-            )
-            max_residuals.append(
-                np.max([np.max(r) for r in per_edge_residuals])
-            )
+                per_edge_mean_residuals = [
+                    np.mean(r) for r in per_edge_residuals
+                ]
+                max_residual = np.max([np.max(r) for r in per_edge_residuals])
 
-            edge_residuals = {
-                e: per_edge_residuals[ie] for ie, e in enumerate(edges)
-            }
+            mean_residuals.append(np.mean(list(per_edge_mean_residuals)))
+            max_residuals.append(max_residual)
+
+            edge_residuals = dict(zip(edges, per_edge_residuals))
 
             logger.debug(
                 "Glob opt iter %s, mean residual %s, max residual %s",
