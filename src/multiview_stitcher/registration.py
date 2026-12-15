@@ -468,7 +468,20 @@ def phase_correlation_registration(
     im1_min = np.nanmin(im1)
 
     disambiguate_metric_vals = []
-    quality_metric_vals = []
+
+    # Only the quality of the chosen candidate is returned, so it is computed
+    # once, after the loop. The loop keeps the masked pixels of the best
+    # candidate so far: the first one with the highest similarity, as
+    # np.nanargmax chooses below.
+    best = {"value": None, "pixels": None}
+
+    def record_candidate(disambiguate_metric_val, pixels=None):
+        disambiguate_metric_vals.append(disambiguate_metric_val)
+        if not np.isnan(disambiguate_metric_val) and (
+            best["value"] is None or disambiguate_metric_val > best["value"]
+        ):
+            best["value"] = disambiguate_metric_val
+            best["pixels"] = pixels
 
     # skimage returns the negative of the true shift s, for every
     # normalization and the masked variant, so the translations to test
@@ -522,8 +535,7 @@ def phase_correlation_registration(
         mask = ~np.isnan(im1t) * ~im0nm
 
         if np.all(~mask) or float(np.sum(mask)) / valid_pixels1 < 0.1:
-            disambiguate_metric_val = -1
-            quality_metric_val = -1
+            record_candidate(-1)
         else:
             im1t_bb = get_bb_from_nanmask(~np.isnan(im1t))
 
@@ -550,11 +562,10 @@ def phase_correlation_registration(
 
             if np.nanmax(im1t[mask_slices]) <= im1_min:
                 # recorded like every other rejected candidate: skipping
-                # the appends below would shift every later candidate's
-                # scores one place, so that np.nanargmax picked the
-                # translation of the candidate before the best one
-                disambiguate_metric_vals.append(-1)
-                quality_metric_vals.append(-1)
+                # it would shift every later candidate's score one place,
+                # so that np.nanargmax picked the translation of the
+                # candidate before the best one
+                record_candidate(-1)
                 continue
 
             # structural similarity seems to be better than
@@ -571,21 +582,27 @@ def phase_correlation_registration(
                     data_range=data_range,
                     win_size=ssim_win_size,
                 )
-            # spearman seems to be better than structural_similarity
-            # for filtering out bad links between views
-            quality_metric_val = link_quality_metric_func(
-                im0[mask], im1t[mask] - 1
+            record_candidate(
+                disambiguate_metric_val, pixels=(im0[mask], im1t[mask])
             )
-
-        disambiguate_metric_vals.append(disambiguate_metric_val)
-        quality_metric_vals.append(quality_metric_val)
 
     argmax_index = np.nanargmax(disambiguate_metric_vals)
     t = t_candidates[argmax_index]
 
+    if best["pixels"] is None:
+        # the chosen candidate was rejected
+        quality_metric_val = -1
+    else:
+        # spearman seems to be better than structural_similarity
+        # for filtering out bad links between views
+        im0_pixels, im1t_pixels = best["pixels"]
+        quality_metric_val = link_quality_metric_func(
+            im0_pixels, im1t_pixels - 1
+        )
+
     reg_result = {}
     reg_result["affine_matrix"] = param_utils.affine_from_translation(t)
-    reg_result["quality"] = quality_metric_vals[argmax_index]
+    reg_result["quality"] = quality_metric_val
 
     return reg_result
 

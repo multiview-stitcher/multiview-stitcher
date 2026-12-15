@@ -2008,3 +2008,41 @@ def test_phase_correlation_no_mirrored_candidate():
     np.testing.assert_allclose(
         mirrored["affine_matrix"][:2, 2], [6, 9], atol=1
     )
+
+
+def test_phase_correlation_link_quality_of_chosen_candidate(monkeypatch):
+    """The link quality is computed once, for the chosen candidate."""
+    from scipy import stats
+
+    calls = []
+    link_quality_metric_func = registration.link_quality_metric_func
+
+    def counting_link_quality_metric_func(im0, im1t):
+        calls.append(im0.size)
+        return link_quality_metric_func(im0, im1t)
+
+    monkeypatch.setattr(
+        registration,
+        "link_quality_metric_func",
+        counting_link_quality_metric_func,
+    )
+
+    fixed, moving = _noisy_shifted_pair(267, 0.5)
+    result = registration.phase_correlation_registration(fixed, moving)
+    assert len(calls) == 1
+
+    # the quality is the one of the returned translation
+    moving_t = ndimage.affine_transform(
+        moving.data,
+        result["affine_matrix"],
+        order=1,
+        mode="constant",
+        cval=np.nan,
+    )
+    mask = ~np.isnan(moving_t)
+    assert calls[0] == mask.sum()
+    np.testing.assert_allclose(
+        result["quality"],
+        stats.spearmanr(fixed.data[mask], moving_t[mask]).correlation,
+        atol=1e-3,
+    )
