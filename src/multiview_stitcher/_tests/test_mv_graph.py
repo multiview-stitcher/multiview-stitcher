@@ -286,9 +286,16 @@ def test_overlap_of_axis_aligned_boxes_without_linear_program(ndim, monkeypatch)
     )
     assert n_linprog
     assert np.isclose(volume, volume_general, rtol=1e-12)
+    # the same vertices; their order depends on the interior point and on
+    # the platform
+
+    def sorted_vertices(intersection):
+        vertices = intersection.intersections
+        return vertices[np.lexsort(np.round(vertices, 9).T)]
+
     np.testing.assert_allclose(
-        intersection.intersections,
-        intersection_general.intersections,
+        sorted_vertices(intersection),
+        sorted_vertices(intersection_general),
         atol=1e-12,
     )
 
