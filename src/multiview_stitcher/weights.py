@@ -6,7 +6,11 @@ from scipy.fftpack import dctn
 from scipy.ndimage import affine_transform, distance_transform_edt, gaussian_filter
 
 from multiview_stitcher import spatial_image_utils as si_utils, transformation
-from multiview_stitcher.misc_utils import clear_cupy_memory, requires_overlap
+from multiview_stitcher.misc_utils import (
+    clear_cupy_memory,
+    requires_overlap,
+    supports_backend_arrays,
+)
 
 BoundingBox = dict[str, dict[str, Union[float, int]]]
 
@@ -19,6 +23,7 @@ except ImportError:
 
 
 
+@supports_backend_arrays
 @requires_overlap(lambda kwargs: 2 * kwargs["sigma_2"])
 def content_based(
     transformed_views,
@@ -74,6 +79,7 @@ def content_based(
     return weights
 
 
+@supports_backend_arrays
 @requires_overlap(
     lambda kwargs: (
         _clamp_overlap(

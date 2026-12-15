@@ -1,8 +1,14 @@
 import inspect
 import logging
+import warnings
 from contextlib import contextmanager
 
 import numpy as np
+
+try:
+    import cupy as cp
+except ImportError:
+    cp = None
 
 
 class DisableLogger:
@@ -39,6 +45,186 @@ def clear_cupy_memory():
         fft_plan_cache.clear()
 
     return True
+
+
+#: Compute backends accepted by ``backend=`` parameters.
+BACKENDS = ("numpy", "cupy")
+
+
+def resolve_backend(backend):
+    """
+    Validate the name of a compute backend.
+
+    Parameters
+    ----------
+    backend : str or None
+        "numpy", "cupy" or None (equivalent to "numpy").
+
+    Returns
+    -------
+    str
+        "numpy" or "cupy".
+
+    Raises
+    ------
+    ValueError
+        If the name is not a known backend. Without this check a misspelled
+        or unsupported name would silently run on NumPy.
+    ImportError
+        If the backend's library is not installed.
+    """
+    if backend is None:
+        return "numpy"
+    if backend not in BACKENDS:
+        raise ValueError(
+            f"Unknown backend {backend!r}. Expected one of: "
+            + ", ".join(repr(name) for name in BACKENDS)
+            + "."
+        )
+    if backend == "cupy" and cp is None:
+        raise ImportError(
+            "CuPy is not installed. Install it to use backend='cupy'."
+        )
+    return backend
+
+
+class BackendFallbackWarning(UserWarning):
+    """A computation left the requested compute backend and ran on the host."""
+
+
+_backend_fallback_warned = set()
+
+
+def _warn_backend_fallback(key, message):
+    """Emit a BackendFallbackWarning once per key and process."""
+    if key in _backend_fallback_warned:
+        return
+    _backend_fallback_warned.add(key)
+    warnings.warn(message, BackendFallbackWarning, stacklevel=3)
+
+
+def supports_backend_arrays(func):
+    """
+    Mark an extension function as handling non-NumPy (e.g. CuPy) arrays.
+
+    Custom functions passed to ``fuse`` (``fusion_func``, ``weights_func``)
+    without this marker are assumed to be written for NumPy: if they fail on
+    the arrays of another backend, they are called again with host copies
+    and a :class:`BackendFallbackWarning` is emitted once. Functions with
+    the marker are called as they are and their errors propagate.
+
+    Examples
+    --------
+    >>> @supports_backend_arrays
+    ... def my_fusion(transformed_views):
+    ...     return np.nanmax(transformed_views, axis=0)  # dispatches to CuPy
+    """
+    func.supports_backend_arrays = True
+    return func
+
+
+def _is_device_array(value):
+    return cp is not None and isinstance(value, cp.ndarray)
+
+
+def _to_host(value):
+    if isinstance(value, (list, tuple)):
+        return type(value)(_to_host(v) for v in value)
+    return cp.asnumpy(value) if _is_device_array(value) else value
+
+
+def _to_device(value):
+    return cp.asarray(value)
+
+
+def _has_device_array(value):
+    if isinstance(value, (list, tuple)):
+        return any(_has_device_array(v) for v in value)
+    return _is_device_array(value)
+
+
+def call_with_host_fallback(func, kwargs, wrapper=None):
+    """
+    Call ``func(**kwargs)``, falling back to the host for device arrays.
+
+    With NumPy inputs ``func`` is called as it is. With device (CuPy) array
+    inputs the behavior depends on whether ``func`` is marked with
+    :func:`supports_backend_arrays`:
+
+    - not marked: if the call raises a TypeError (e.g. NumPy code refusing an
+      implicit device-to-host conversion), it is repeated with host copies
+      of all array arguments and a :class:`BackendFallbackWarning` is emitted
+      once.
+    - marked: errors propagate.
+
+    In both cases a NumPy result for device inputs is copied back to the
+    device, with a warning, so the caller gets the kind of array it passed.
+    To fail instead of falling back, turn the warning into an error::
+
+        warnings.simplefilter("error", BackendFallbackWarning)
+
+    Parameters
+    ----------
+    func : Callable
+    kwargs : dict
+        Keyword arguments of the call.
+    wrapper : Callable, optional
+        If given, the call is ``wrapper(func, **kwargs)``.
+    """
+    # the marker and the name are those of the function itself, also if it
+    # is passed as a functools.partial
+    inner = func
+    while hasattr(inner, "func") and not hasattr(inner, "__name__"):
+        inner = inner.func
+    name = getattr(inner, "__name__", str(inner))
+    declared = getattr(
+        func,
+        "supports_backend_arrays",
+        getattr(inner, "supports_backend_arrays", False),
+    )
+
+    def call(call_kwargs):
+        if wrapper is None:
+            return func(**call_kwargs)
+        return wrapper(func, **call_kwargs)
+
+    if not _has_device_array(list(kwargs.values())):
+        return call(kwargs)
+
+    try:
+        result = call(kwargs)
+    except TypeError:
+        if declared:
+            raise
+        _warn_backend_fallback(
+            (name, "host-retry"),
+            f"'{name}' failed on the arrays of the compute backend and is "
+            "called with host copies instead (a copy to the host and back "
+            "per call). To run it on the backend, write it for the input "
+            "arrays' library and mark it with "
+            "multiview_stitcher.fusion.supports_backend_arrays.",
+        )
+        result = call({k: _to_host(v) for k, v in kwargs.items()})
+        if isinstance(result, np.ndarray):
+            result = _to_device(result)
+        return result
+
+    if isinstance(result, np.ndarray):
+        if declared:
+            message = (
+                f"'{name}' returned a NumPy array for the arrays of the "
+                "compute backend although it is marked with "
+                "supports_backend_arrays."
+            )
+        else:
+            message = (
+                f"'{name}' returned a NumPy array for the arrays of the "
+                "compute backend: it copied to the host on the way."
+            )
+        _warn_backend_fallback((name, "host-return"), message)
+        result = _to_device(result)
+
+    return result
 
 
 @contextmanager

@@ -1326,6 +1326,198 @@ def test_fuse_with_cupy_backend(array_backend):
     assert isinstance(fused.data, np.ndarray)
 
 
+def test_fuse_rejects_unknown_backend():
+    """A misspelled backend raises instead of silently running on NumPy."""
+    sims = sample_data.generate_tiled_dataset(
+        ndim=2, N_c=1, N_t=1, tile_size=20, tiles_x=2, tiles_y=1, overlap=5
+    )
+    with pytest.raises(ValueError, match="Unknown backend 'Cupy'"):
+        fusion.fuse(sims, transform_key=METADATA_TRANSFORM_KEY, backend="Cupy")
+    with pytest.raises(ValueError, match="Unknown backend"):
+        fusion_core.fuse_np([], [], {}, backend="gpu")
+
+
+def test_fuse_backend_without_its_library(monkeypatch):
+    """The missing library is reported by fuse, before any chunk is computed."""
+    monkeypatch.setattr(misc_utils, "cp", None)
+    sims = sample_data.generate_tiled_dataset(
+        ndim=2, N_c=1, N_t=1, tile_size=20, tiles_x=2, tiles_y=1, overlap=5
+    )
+    with pytest.raises(ImportError, match="CuPy is not installed"):
+        fusion.fuse(sims, transform_key=METADATA_TRANSFORM_KEY, backend="cupy")
+    assert misc_utils.resolve_backend(None) == "numpy"
+    assert misc_utils.resolve_backend("numpy") == "numpy"
+
+
+class _FakeDeviceArray:
+    """Stands in for a device (e.g. CuPy) array in the host fallback tests."""
+
+    def __init__(self, arr):
+        self.arr = np.asarray(arr)
+
+
+@pytest.fixture
+def fake_device(monkeypatch):
+    """Let the host fallback treat _FakeDeviceArray as the device array."""
+    monkeypatch.setattr(
+        misc_utils,
+        "_is_device_array",
+        lambda x: isinstance(x, _FakeDeviceArray),
+    )
+    monkeypatch.setattr(
+        misc_utils,
+        "_to_host",
+        lambda x: x.arr if isinstance(x, _FakeDeviceArray) else x,
+    )
+    monkeypatch.setattr(misc_utils, "_to_device", _FakeDeviceArray)
+    monkeypatch.setattr(misc_utils, "_backend_fallback_warned", set())
+
+
+def _numpy_only_fusion(transformed_views):
+    if isinstance(transformed_views, _FakeDeviceArray):
+        raise TypeError("Implicit conversion to a NumPy array is not allowed.")
+    return np.nansum(transformed_views, axis=0)
+
+
+def test_supports_backend_arrays_marks_builtin_functions():
+    @fusion.supports_backend_arrays
+    def func(transformed_views):
+        return transformed_views
+
+    assert func.supports_backend_arrays is True
+    for builtin in [
+        fusion.max_fusion,
+        fusion.first_view_fusion,
+        fusion.weighted_average_fusion,
+        fusion.simple_average_fusion,
+        fusion.multi_view_deconvolution,
+        weights.content_based,
+        weights.content_based_dct,
+    ]:
+        assert getattr(builtin, "supports_backend_arrays", False)
+
+
+def test_host_fallback_repeats_numpy_function_on_host(fake_device):
+    dev = _FakeDeviceArray(np.ones((2, 3, 3), dtype=np.float32))
+
+    with pytest.warns(
+        fusion.BackendFallbackWarning, match="'_numpy_only_fusion' failed"
+    ):
+        result = misc_utils.call_with_host_fallback(
+            _numpy_only_fusion, {"transformed_views": dev}
+        )
+
+    # the result is copied back to the device
+    assert isinstance(result, _FakeDeviceArray)
+    np.testing.assert_array_equal(
+        result.arr, np.full((3, 3), 2, dtype=np.float32)
+    )
+
+    # the warning is emitted once per function
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", fusion.BackendFallbackWarning)
+        misc_utils.call_with_host_fallback(
+            _numpy_only_fusion, {"transformed_views": dev}
+        )
+
+
+def test_host_fallback_can_be_turned_into_an_error(fake_device):
+    dev = _FakeDeviceArray(np.ones((2, 3)))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", fusion.BackendFallbackWarning)
+        with pytest.raises(fusion.BackendFallbackWarning):
+            misc_utils.call_with_host_fallback(
+                _numpy_only_fusion, {"transformed_views": dev}
+            )
+
+
+def test_host_fallback_not_used_for_marked_function(fake_device):
+    @fusion.supports_backend_arrays
+    def marked(transformed_views):
+        raise TypeError("an error of the function itself")
+
+    with pytest.raises(TypeError, match="an error of the function itself"):
+        misc_utils.call_with_host_fallback(
+            marked, {"transformed_views": _FakeDeviceArray(np.ones(3))}
+        )
+
+    # the marker is also found on a functools.partial of the function
+    with pytest.raises(TypeError, match="an error of the function itself"):
+        misc_utils.call_with_host_fallback(
+            functools.partial(marked), {"transformed_views": _FakeDeviceArray(np.ones(3))}
+        )
+
+
+def test_host_fallback_warns_about_numpy_result(fake_device):
+    @fusion.supports_backend_arrays
+    def marked(transformed_views):
+        return np.zeros(3)
+
+    with pytest.warns(
+        fusion.BackendFallbackWarning, match="although it is marked"
+    ):
+        result = misc_utils.call_with_host_fallback(
+            marked, {"transformed_views": _FakeDeviceArray(np.ones(3))}
+        )
+    assert isinstance(result, _FakeDeviceArray)
+
+
+def test_host_fallback_leaves_numpy_calls_alone(fake_device):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", fusion.BackendFallbackWarning)
+        result = misc_utils.call_with_host_fallback(
+            _numpy_only_fusion, {"transformed_views": np.ones((2, 3))}
+        )
+    assert isinstance(result, np.ndarray)
+    np.testing.assert_array_equal(result, np.full(3, 2.0))
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_fuse_custom_numpy_function_with_cupy_backend(marked):
+    """
+    A custom fusion function written for NumPy also works with
+    backend="cupy": it runs on the host with a warning. Marked as supporting
+    backend arrays, it gets the CuPy arrays and its error propagates.
+    """
+    try:
+        import cupy as cp
+    except ImportError:
+        pytest.skip("CuPy not available")
+
+    def numpy_fusion(transformed_views):
+        # np.asarray refuses CuPy arrays (no implicit conversion)
+        return np.nanmax(np.asarray(transformed_views), axis=0)
+
+    sims = sample_data.generate_tiled_dataset(
+        ndim=2, N_c=1, N_t=1, tile_size=20, tiles_x=2, tiles_y=1, overlap=5
+    )
+    reference = fusion.fuse(
+        sims, transform_key=METADATA_TRANSFORM_KEY, fusion_func=numpy_fusion
+    ).compute(scheduler="single-threaded")
+
+    misc_utils._backend_fallback_warned.clear()
+    if marked:
+        with pytest.raises(TypeError):
+            fusion.fuse(
+                sims,
+                transform_key=METADATA_TRANSFORM_KEY,
+                fusion_func=fusion.supports_backend_arrays(numpy_fusion),
+                backend="cupy",
+            ).compute(scheduler="single-threaded")
+        return
+
+    with pytest.warns(fusion.BackendFallbackWarning, match="numpy_fusion"):
+        fused = fusion.fuse(
+            sims,
+            transform_key=METADATA_TRANSFORM_KEY,
+            fusion_func=numpy_fusion,
+            backend="cupy",
+        ).compute(scheduler="single-threaded")
+
+    assert isinstance(fused.data, np.ndarray)
+    np.testing.assert_array_equal(fused.data, reference.data)
+
+
 def _small_zarr_backed_sim(tmpdir, name, value, tx=0.0, c_coord=0, t_coord=0.0):
     """Build a tiny zarr-backed sim (t=1, c=1) at x-offset ``tx``."""
     sim = si_utils.get_sim_from_array(
