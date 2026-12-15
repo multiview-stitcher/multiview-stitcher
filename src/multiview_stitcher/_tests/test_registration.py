@@ -2046,3 +2046,31 @@ def test_phase_correlation_link_quality_of_chosen_candidate(monkeypatch):
         stats.spearmanr(fixed.data[mask], moving_t[mask]).correlation,
         atol=1e-3,
     )
+
+
+def test_phase_correlation_skips_candidates_without_overlap(monkeypatch):
+    """Candidates that cannot leave 10 % overlap are not resampled."""
+    translations = []
+    affine_transform = ndimage.affine_transform
+
+    def recording_affine_transform(im, matrix, *args, **kwargs):
+        translations.append(np.asarray(matrix)[:-1, -1])
+        return affine_transform(im, matrix, *args, **kwargs)
+
+    monkeypatch.setattr(
+        registration.ndimage, "affine_transform", recording_affine_transform
+    )
+
+    fixed, moving = _noisy_shifted_pair(267, 0.5)
+    result = registration.phase_correlation_registration(fixed, moving)
+    np.testing.assert_allclose(
+        result["affine_matrix"][:2, 2], [-6, -9], atol=1
+    )
+
+    # two correlation peaks with nine candidates each (the shift and its
+    # periodic aliases along each axis); only the shifts themselves leave
+    # enough overlap
+    n = fixed.shape[0]
+    assert 1 <= len(translations) < 18
+    for t in translations:
+        assert np.prod(n - np.abs(t) + 1) >= 0.1 * n**2

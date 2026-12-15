@@ -525,6 +525,21 @@ def phase_correlation_registration(
     im0_bb = get_bb_from_nanmask(~im0nm)
 
     for t_ in t_candidates:
+        # A candidate is rejected below if it leaves less than 10 % of the
+        # moving image's valid pixels in the overlap. A translation by t
+        # leaves at most n - |t| + 1 pixels along an axis of length n, so
+        # a candidate for which even this bound is too small is rejected
+        # here, without resampling the moving image.
+        max_overlap_pixels = np.prod(
+            [
+                max(0, math.floor(n - abs(float(t_d))) + 1)
+                for n, t_d in zip(im1.shape, t_)
+            ]
+        )
+        if max_overlap_pixels < 0.1 * valid_pixels1:
+            record_candidate(-1)
+            continue
+
         im1t = ndimage.affine_transform(
             im1,
             param_utils.affine_from_translation(list(t_)),
