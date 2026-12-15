@@ -186,6 +186,13 @@ or from the source code in this github repository:
 
 ## Recent news
 
+- Aug/26 (**v0.1.60**): [Browser app](https://multiview-stitcher.github.io/multiview-stitcher/main/browser/) for registering and fusing local data without installation.
+- May/26 (**v0.1.56**): Support for reading multi-view light-sheet CZI files using `czi_utils.read_multiview_czi_into_sims`, see the [multi-view reconstruction notebook](https://github.com/multiview-stitcher/multiview-stitcher/blob/main/notebooks/multiview_reconstruction.ipynb).
+- May/26 (**v0.1.54**): Bead-based registration using `detection.detect_beads` and `registration.registration_marker_based`.
+- May/26 (**v0.1.54**): GPU-accelerated fusion using `fusion.fuse(..., backend="cupy")`.
+- May/26 (**v0.1.53**): Multi-view deconvolution using `fusion.fuse(..., fusion_func=fusion.multi_view_deconvolution)`.
+- May/26 (**v0.1.52**): [Image similarity metrics](https://multiview-stitcher.github.io/multiview-stitcher/main/registration_metrics/) for comparing registration results.
+- Apr/26 (**v0.1.49**): Translation, rigid, similarity and affine registration with elastix using `registration.registration_ITKElastix`.
 - Oct/25 (**v0.1.37**): Support for fusing huge datasets using `fusion.fuse(..., output_zarr_url=...)`, in which the fused result is streamed to disk in batches of independently processed chunks, circumventing any dask graph induced overhead. [Tested](https://github.com/multiview-stitcher/multiview-stitcher/blob/main/notebooks/stitching_exaspim.ipynb) on >100TB datasets!
 - Oct/25 (**v0.1.34**): `register(..., reg_res_level=1)` for registering directly on downsampled data
 - Aug/25 (**v0.1.30**): Multi-view fusion example [notebook](https://github.com/multiview-stitcher/multiview-stitcher/blob/main/notebooks/stitching_bigstitcher_multiview.ipynb) available.
@@ -235,9 +242,6 @@ Limitations: stitching will run with a single thread and while the code runs loc
 Some planned improvements for future releases:
 
 1. Implement a hierarchical and parallelised global registration optimization for faster registration of datasets with large numbers of tiles (>100s).
-1. Implement more built-in registration and fusion methods:
-    1. Feature-based registration
-    1. Multiview deconvolution-based fusion
 1. The built-in option to subdivide tiles / views for working with piecewise affine transformations that account for local distortions observed in e.g. large FOV light sheet data.
 1. Make multiview-stitcher available via conda-forge.
 1. Open an issue if you have suggestions for improvements 🙋

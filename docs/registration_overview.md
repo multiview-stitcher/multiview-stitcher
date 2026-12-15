@@ -58,6 +58,8 @@ with ProgressBar():
 | `overlap_tolerance` | `0.0` | Extend the considered overlap region by this amount in physical units. Use `None` to use the full tile extent. |
 | `pairwise_reg_func` | `phase_correlation_registration` | Registration function for each tile pair. |
 | `pairwise_reg_func_kwargs` | `None` | Extra arguments forwarded to `pairwise_reg_func`. |
+| `points_key` | `"beads"` | Name of the point set used by marker-based registration. |
+| `prefilter_markers` | `False` | Restrict markers to the overlap region of each pair before marker-based registration. |
 | `groupwise_resolution_method` | `"global_optimization"` | How pairwise results are combined into global transforms. |
 | `groupwise_resolution_kwargs` | `None` | Extra arguments for the resolution method (e.g. `{"transform": "rigid"}`). |
 | `pre_registration_pruning_method` | `"alternating_pattern"` | Which edges to register (see below). |
@@ -76,6 +78,7 @@ with ProgressBar():
 | Function | Best for |
 |----------|----------|
 | `phase_correlation_registration` (default) | Fast, translation-only; robust for most tiled acquisitions |
+| `registration_marker_based` | Translation / rigid / affine alignment of samples containing fiducial beads |
 | `registration_ANTsPy` | Rigid / affine alignment; multi-modal data; requires `antspyx` |
 | `registration_ITKElastix` | Rigid / affine alignment; flexible metrics; requires `itk-elastix` |
 
@@ -120,6 +123,22 @@ params = registration.register(
     pairwise_reg_func=registration.registration_ITKElastix,
     pairwise_reg_func_kwargs={"transform_types": ["Translation", "Rigid"]},
     groupwise_resolution_kwargs={"transform": "rigid"},
+)
+```
+
+---
+
+## Stabilizing timelapses
+
+`registration.stabilize` removes random shifts between timepoints (e.g. stage jitter) while keeping the smooth part of the motion. Each view is registered with itself over time, so no registration between views is performed. At least 8 timepoints are required.
+
+```python
+params = registration.stabilize(
+    msims,
+    reg_channel_index=0,
+    transform_key="stage_metadata",
+    new_transform_key="stabilized",
+    sigma=2,  # smoothing of the trajectory, in timepoints
 )
 ```
 

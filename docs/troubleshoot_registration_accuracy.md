@@ -4,12 +4,12 @@ Here are some things to do if you encounter issues with the accuracy of the regi
 
 ## Determining which pairs of tiles/views are registered
 
-Do you have a regular grid of input tiles? In that case it's recommended to use `register(..., pre_registration_pruning="keep_axis_aligned")` available in multiview-stitcher version>=0.18, which disregards diagonal overlaps during pairwise registration.
+Do you have a regular grid of input tiles? In that case it's recommended to use `register(..., pre_registration_pruning_method="keep_axis_aligned")` (available in multiview-stitcher >=0.1.18), which disregards diagonal overlaps during pairwise registration.
 
 ```python
 register(
   ...,
-  pre_registration_pruning="keep_axis_aligned", # None, 'keep_axis_aligned', 'shortest_paths_overlap_weighted'
+  pre_registration_pruning_method="keep_axis_aligned",
   )
 ```
 
@@ -34,6 +34,7 @@ Consider which transform suits your data best:
 1. Phase correlation (translation)
 1. AntsPy (translation, rigid, similarity, affine)
 1. ITK-elastix (translation, rigid, similarity, affine) - prefered for more-than-translation registration
+1. [Bead-based registration](built_in_methods_pairwise_registration.md#registration_marker_based) (translation, rigid, affine) - for samples containing fiducial beads
 1. [Custom registration functions](extension_api_pairwise_registration.md) (up to affine)
 
 ## Change the parameters used during global parameter resolution

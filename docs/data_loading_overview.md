@@ -107,13 +107,13 @@ msim = msi_utils.get_msim_from_sim(sim, scale_factors=[])
 | `dims` | Ordered dimension labels — any subset of `['t', 'c', 'z', 'y', 'x']` |
 | `scale` | Pixel spacing per spatial dimension, e.g. `{"z": 2.0, "y": 0.5, "x": 0.5}` |
 | `translation` | Physical-space origin (lower-left corner) of the tile |
-| `affine` | Optional full affine matrix (overrides `scale`/`translation`). Useful for rotated or sheared tiles. |
+| `affine` | Optional full affine matrix, applied on top of `scale`/`translation`. Useful for rotated or sheared tiles. |
 | `transform_key` | Name of the coordinate system to store the transform under |
 | `c_coords` | Channel names, e.g. `["DAPI", "GFP"]` |
 | `t_coords` | Time-point labels, e.g. `[0.0, 0.5, 1.0]` |
 
 !!! note "Affine transforms for rotated tiles"
-    If our tiles are rotated or sheared (e.g. light-sheet multi-view data), pass the full homogeneous affine matrix via `affine=` instead of `scale` + `translation`. The matrix maps coordinates in "physical image coordinates" (scale/spacing and translation/origin already applied) to physical coordinates.
+    If our tiles are rotated or sheared (e.g. light-sheet multi-view data), pass the full homogeneous affine matrix via `affine=`, in addition to `scale` (and `translation`, if any). The matrix maps "physical image coordinates" (scale/spacing and translation/origin already applied) to physical coordinates, so it should not contain the pixel spacing, nor an offset that is already given by `translation`.
 
 ### Loading directly from a Zarr array
 
@@ -217,7 +217,7 @@ Set `array_backend="dask"` if we explicitly want Dask arrays instead.
     For fusion, the default `array_backend="zarr"` mode is often the best starting point for OME-Zarr inputs. Both `array_backend="zarr"` and `array_backend="dask"` read data on demand and only from the needed regions, but `array_backend="zarr"` avoids an extra zarr-to-dask layer and often keeps the dask graph smaller.
 
 !!! note
-    OME-Zarr versions 0.4 and 0.5 do not store affine transforms, so the loaded image will have an identity transform set for the given `transform_key`. Set the correct tile/view transforms via `msi_utils.set_affine_transform` (or `si_utils.set_affine_transform` for `SpatialImage`) before registration or fusion.
+    OME-Zarr versions 0.4 and 0.5 do not store affine transforms, so the loaded image will have an identity transform set for the given `transform_key`. Set the correct tile/view transforms via `msi_utils.set_affine_transform` (or `si_utils.set_sim_affine` for `SpatialImage`) before registration or fusion.
 
 ---
 

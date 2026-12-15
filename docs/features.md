@@ -12,7 +12,7 @@ Below is a list of features which are either already implemented or are on the r
 - [x] Phase correlation
 - [x] ANTsPy
 - [x] ITKElastix (`itk-elastix`, or `itkwasm-elastix` in the browser)
-- [ ] Bead alignment
+- [x] Bead alignment
 - [ ] Phase correlation for rotation + translation
 
 ### Global paramater resolution
@@ -53,7 +53,7 @@ Below is a list of features which are either already implemented or are on the r
 - [x] Zarr based intermediate file format for reading and writing, compatible with parallel dask workflows: [multiscale-spatial-image](https://github.com/spatial-image/multiscale-spatial-image)
 - CZI input
   - [x] Multi-positioning
-  - [ ] Light-sheet
+  - [x] Light-sheet (multi-view)
 - [x] TIF input
 - [x] TIF writing
 
