@@ -468,7 +468,11 @@ def optimize_bead_subgraph(
             while True:
                 edge_to_remove = edges[residual_order[candidate_ind]]
                 nodes = list(edge_to_remove)
-                tmp_subgraph = copy.deepcopy(g_beads_subgraph)
+                # only the connectivity is needed here: a graph with the
+                # same nodes and edges, without their data
+                tmp_subgraph = nx.Graph()
+                tmp_subgraph.add_nodes_from(g_beads_subgraph.nodes)
+                tmp_subgraph.add_edges_from(g_beads_subgraph.edges)
                 tmp_subgraph.remove_edge(*edge_to_remove)
                 ccs = list(nx.connected_components(tmp_subgraph))
                 cc_ind_node1 = [
