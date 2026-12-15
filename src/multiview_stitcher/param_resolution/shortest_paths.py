@@ -28,11 +28,17 @@ def groupwise_resolution_shortest_paths(g_reg, reference_view=None):
 
     # use quality as weight in shortest path (mean over tp currently)
     # make sure that quality is non-negative (shortest path algo requires this)
-    quality_min = np.min([g_reg.edges[e]["quality"] for e in g_reg.edges])
+    # The weights are plain floats. The quality of an edge is an xarray
+    # object (it has a time axis) and so is its mean; with such weights
+    # every sum and comparison of the shortest path search creates xarray
+    # objects.
+    quality_min = float(
+        np.min([g_reg.edges[e]["quality"] for e in g_reg.edges])
+    )
     for e in g_reg.edges:
         g_reg.edges[e]["quality_mean"] = np.mean(g_reg.edges[e]["quality"])
         g_reg.edges[e]["quality_mean_inv"] = 1 / (
-            (g_reg.edges[e]["quality_mean"] - quality_min) + 0.5
+            (float(g_reg.edges[e]["quality_mean"]) - quality_min) + 0.5
         )
 
     # get directed graph and invert transforms along edges
