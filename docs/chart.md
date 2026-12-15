@@ -107,6 +107,7 @@ graph TD
   subgraph Pairwise-registration
     direction RL
     RegPhase@{ shape: rounded, label: "Phase correlation" }
+    RegMarkers@{ shape: rounded, label: "Bead-based" }
     RegAnts@{ shape: rounded, label: "AntsPy" }
     RegElastix@{ shape: rounded, label: "ITKElastix" }
     RegCustom@{ shape: rounded, label: "Custom API" }
@@ -116,6 +117,7 @@ graph TD
     direction RL
     GloRes_shortest@{ shape: rounded, label: "Shortest Paths" }
     GloRes_globalopt@{ shape: rounded, label: "Global Optimization" }
+    GloRes_linear@{ shape: rounded, label: "Linear Two-Pass" }
     GloRes_custom@{ shape: rounded, label: "Custom API" }
   end
 

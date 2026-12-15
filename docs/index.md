@@ -10,7 +10,7 @@ title: Overview
 
   - easily integrate into existing Python-based workflows (within Jupyter notebooks, scripts, etc.) 🐍
   - scale to very large datasets using mature Python tooling (using `dask`, `zarr-python`, `ray`) 🚀
-  - make use of community-developed data representations (`xarray`, `spatial-image`, `multiscale-spatial-image`, `spatialdata`) 🤓
+  - make use of community-developed data representations (`xarray.DataArray`, `xarray.DataTree`, `spatialdata`) 🤓
   - ensure compatibility with and optimal usage of modern file formats and standards, e.g. [OME-Zarr](https://ome-ngff.readthedocs.io/en/latest/)
   - swap in custom methods for registration and fusion that are readily available in the Python ecosystem (e.g. from `scikit-image`, `ANTs`, `elastix`, `SimpleITK`) 🔧
 
@@ -22,7 +22,7 @@ title: Overview
 
 **🚀 Scalability**: The package is designed to handle very large datasets that do not fit into memory. It leverages `zarr`, `dask` and `ray` for efficient data handling and processing. For example, `multiview-stitcher` can fuse cloud-hosted exaSPIM datasets of >100TB each (see [example notebook](https://github.com/multiview-stitcher/multiview-stitcher/blob/main/notebooks/stitching_exaspim.ipynb)).
 
-**🔄 Transformations**: multiview-stitcher supports both input and output tile transformations, as well as registration results to be full affine transformations. This includes simple shifts / translations, as well as rotation and scaling for advanced stitching or multi-view fusion. Non-rigid transformations are not supported at the moment.
+**🔄 Transformations**: multiview-stitcher supports both input and output tile transformations, as well as registration results to be full affine transformations. This includes simple shifts / translations, as well as rotation and scaling for advanced stitching or multi-view fusion. Non-linear (deformable) transformations are not supported at the moment.
 
 
 ## Napari plugin

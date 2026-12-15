@@ -62,7 +62,7 @@ fused_msim["scale0/image"].data.compute()
 | `interpolation_order` | `1` | Spline interpolation order used when resampling views (0 = nearest, 1 = linear, 3 = cubic) |
 | `blending_widths` | `None` | Width of the cosine blending zone near tile boundaries, in physical units per dimension |
 | `output_scale_factors` | `None` | Resolution levels of a fused `MultiscaleSpatialImage`: `"input"`, `"auto"` or a list of factors (see below) |
-| `output_zarr_url` | `None` | If set, fuse directly to a Zarr store and return a store-backed `SpatialImage` (recommended for large datasets) |
+| `output_zarr_url` | `None` | If set, fuse directly to a Zarr store and return a store-backed image of the same kind as the inputs (recommended for large datasets) |
 | `zarr_options` | `None` | Options for Zarr output (see below) |
 | `batch_options` | `None` | Options for parallel batch processing of chunks when `output_zarr_url` is set |
 | `backend` | `None` | Compute backend: `None` or `"numpy"` for CPU, `"cupy"` for GPU (requires CuPy) |
@@ -82,13 +82,13 @@ call.
   resolution levels follow the input pyramids, and each output level is fused
   from the coarsest input level that is still fine enough for that output
   spacing (see `output_scale_factors` below).
-- If `output_zarr_url` is set, fusion streams one output image to disk and
-    returns a store-backed `SpatialImage`. For `msim` inputs, the input level is
-    selected from the requested output spacing, and the returned object remains
-    a `MultiscaleSpatialImage`: when writing OME-Zarr
-    (`zarr_options={"ome_zarr": True}`), it is the written multiscale image;
-    otherwise it is a single-scale multiscale wrapper around the written Zarr-backed
-    output image.
+- If `output_zarr_url` is set, fusion streams the output image to disk and
+  returns an object backed by the written store:
+    - For `sim` inputs, a `SpatialImage`.
+    - For `msim` inputs, a `MultiscaleSpatialImage`. It contains all written
+      resolution levels when writing OME-Zarr
+      (`zarr_options={"ome_zarr": True}`), and a single level otherwise. The
+      input level is selected from the requested output spacing.
 
 Use `msi_utils.get_sim_from_msim(msim, scale="scale0")` only when you
 explicitly want to force fusion from one resolution level.

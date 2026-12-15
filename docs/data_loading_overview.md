@@ -14,13 +14,13 @@ This page explains what that structure looks like, how to build it from arrays o
 
 ### `SpatialImage` (sim)
 
-A `SpatialImage` is an [`xarray.DataArray`](https://docs.xarray.dev/en/stable/) subclass that carries image data together with pixel spacing, origin coordinates, and one or more named affine transforms (stored under `sim.attrs["transforms"]`). Dimensions follow the convention `(t, c, z, y, x)` — any subset is valid. Each named transform is addressed by its `transform_key`.
+A `SpatialImage` is an [`xarray.DataArray`](https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html) that carries image data together with pixel spacing, origin coordinates, and one or more named affine transforms (stored under `sim.attrs["transforms"]`). Dimensions follow the convention `(t, c, z, y, x)` — any subset is valid. Each named transform is addressed by its `transform_key`.
 
 ### `MultiscaleSpatialImage` (msim)
 
-A `MultiscaleSpatialImage` is a [`DataTree`](https://datatree.readthedocs.io/) that wraps one or more resolution levels (`scale0`, `scale1`, …). Each scale contains:
+A `MultiscaleSpatialImage` is a [`xarray.DataTree`](https://docs.xarray.dev/en/stable/generated/xarray.DataTree.html) that wraps one or more resolution levels (`scale0`, `scale1`, …). Each scale contains:
 
-- an `image` data variable — the pixel data as a (lazy) dask array
+- an `image` data variable — the pixel data, lazily loaded (dask- or zarr-backed)
 - one or more **transform** data variables — one per named coordinate system (`transform_key`)
 
 ```

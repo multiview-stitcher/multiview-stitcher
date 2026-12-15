@@ -3,7 +3,7 @@
 !!! note
     `multiview-stitcher` works with any numpy-like input arrays. Therefore, as long as the data can be read into a numpy array, it can be used with `multiview-stitcher`.
 
-For attaching metadata to arrays, multiview-stitcher works with [SpatialImage](https://github.com/spatial-image/spatial-image) objects (with additional transform matrices attached). They can be constructed from Numpy, Dask or CuPy arrays as such:
+For attaching metadata to arrays, multiview-stitcher works with `SpatialImage` objects: [`xarray.DataArray`](https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html)s with spatial coordinates and additional transform matrices attached. They can be constructed from Numpy, Dask or CuPy arrays as such:
 
 ```python
 from multiview_stitcher import spatial_image_utils as si_utils
@@ -17,7 +17,7 @@ sim = si_utils.get_sim_from_array(
 )
 ```
 
-A multiscale version of this object is represented by instances of [MultiscaleSpatialImage](https://github.com/spatial-image/multiscale-spatial-image), which can be created as such:
+A multiscale version of this object is represented by `MultiscaleSpatialImage` objects ([`xarray.DataTree`](https://docs.xarray.dev/en/stable/generated/xarray.DataTree.html)s with one node per resolution level), which can be created as such:
 
 ```python
 from multiview_stitcher import msi_utils
@@ -34,12 +34,21 @@ sim = msi_utils.get_sim_from_msim(msim, scale="scale0")
 ## OME-Zarr
 
 !!! note
-    NGFF 0.4 (the latest OME-Zarr standard) currently only supports translation transformations. Therefore, affine transformations cannot yet be stored in OME-Zarr files.
+    `multiview-stitcher` reads and writes OME-Zarr (NGFF) versions 0.4 and 0.5. These versions support scale and translation, but not affine transformations, which therefore are not stored in the OME-Zarr files.
 
-Some support for reading and writing OME-Zarrs is provided by [multiscaleimage.MultiscaleImage](https://github.com/spatial-image/multiscale-spatial-image).
+`multiview_stitcher.ngff_utils` provides convenience functions for reading and writing OME-Zarrs (`read_msim_from_ome_zarr`, `read_sim_from_ome_zarr` and `write_sim_to_ome_zarr`) using [`ngff-zarr`](https://github.com/thewtex/ngff-zarr).
 
-Further, `multiview_stitcher.ngff_utils` provides some convenience functions for reading and writing OME-Zarrs using [`ngff-zarr`](https://github.com/thewtex/ngff-zarr).
 
+## Built-in readers for further file formats
+
+| Format | Function | Returns |
+|--------|----------|---------|
+| CZI, mosaic | `io.read_mosaic_into_sims` | One `SpatialImage` per tile |
+| CZI, multi-view light-sheet | `czi_utils.read_multiview_czi_into_sims` | One `SpatialImage` per view |
+| TIFF | `io.read_tif_into_msim` | `MultiscaleSpatialImage` |
+| Imaris (`.ims`) | `imaris_utils.read_imaris_into_msim` | `MultiscaleSpatialImage` |
+
+Reading CZI and Imaris files requires [optional dependencies](installation.md#optional-dependencies).
 
 ## Further file formats
 

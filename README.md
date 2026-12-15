@@ -38,7 +38,7 @@ Documentation available [here](https://multiview-stitcher.github.io/multiview-st
 
 **🚀 Scalability**: The package is designed to handle very large datasets that do not fit into memory. It leverages `zarr`, `dask` and `ray` for efficient data handling and processing. For example, `multiview-stitcher` can fuse cloud-hosted exaSPIM datasets of >100TB each (see [example notebook](https://github.com/multiview-stitcher/multiview-stitcher/blob/main/notebooks/stitching_exaspim.ipynb)).
 
-**🔄 Transformations**: multiview-stitcher supports both input and output tile transformations, as well as registration results to be full affine transformations. This includes simple shifts / translations, as well as rotation and scaling for advanced stitching or multi-view fusion. Non-rigid transformations are not supported at the moment.
+**🔄 Transformations**: multiview-stitcher supports both input and output tile transformations, as well as registration results to be full affine transformations. This includes simple shifts / translations, as well as rotation and scaling for advanced stitching or multi-view fusion. Non-linear (deformable) transformations are not supported at the moment.
 
 ## Quickstart
 
@@ -184,6 +184,8 @@ or from the source code in this github repository:
 
     pip install git+https://github.com/multiview-stitcher/multiview-stitcher.git
 
+Some features, such as elastix registration or reading CZI files, need [optional dependencies](https://multiview-stitcher.github.io/multiview-stitcher/main/installation/#optional-dependencies).
+
 ## Recent news
 
 - Aug/26 (**v0.1.60**): [Browser app](https://multiview-stitcher.github.io/multiview-stitcher/main/browser/) for registering and fusing local data without installation.
@@ -233,8 +235,8 @@ Limitations: stitching will run with a single thread and while the code runs loc
 
 ## Known limitations
 
-1. The current implementation focuses on rigid transformations (translation, rotation). Non-rigid transformations are not supported at the moment.
-1. In terms of data volumes, processing huge tiles is handled well. A large amount of tiles (e.g. more than hundreds) works but can be slow during registration, as the currently built-in global optimization method converges slowly for large numbers of tiles.
+1. Transformations can be up to fully affine (translation, rotation, scaling, shear). Non-linear (deformable) transformations are not supported at the moment.
+1. In terms of data volumes, processing huge tiles is handled well. A large amount of tiles (e.g. more than hundreds) works but can be slow during registration, as the default global optimization method converges slowly for large numbers of tiles. The experimental `linear_two_pass` [method](https://multiview-stitcher.github.io/multiview-stitcher/main/built_in_methods_global_param_resolution/) is a faster alternative for translations and rigid transformations.
 1. Open an issue if you encounter any problems or have suggestions for improvements 🙋
 
 ## Roadmap / Future plans

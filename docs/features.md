@@ -15,12 +15,18 @@ Below is a list of features which are either already implemented or are on the r
 - [x] Bead alignment
 - [ ] Phase correlation for rotation + translation
 
-### Global paramater resolution
+### Global parameter resolution
 
 - [x] Graph construction
 - [x] Automatic determination of reference view
 - [x] Parameter concatenation along graph connectivity paths
 - [x] Global optimization of registration parameters from (potentially overdetermined) pairwise transforms
+- [x] Fast linear resolution for translation and rigid transforms (experimental)
+
+### Further registration features
+
+- [x] Stabilization of timelapses
+- [x] Image similarity metrics for comparing registration results
 
 ## Transformations
 
@@ -39,7 +45,9 @@ Below is a list of features which are either already implemented or are on the r
 ### Supported fusion methods:
 
   - [x] Weighted average
+  - [x] Simple average
   - [x] Maximum intensity projection
+  - [x] First view (no blending)
   - [x] Multi-view deconvolution
 
 ### Supported weights:
@@ -50,14 +58,21 @@ Below is a list of features which are either already implemented or are on the r
 ## Supported data formats
 
 - [x] OME-Zarr
-- [x] Zarr based intermediate file format for reading and writing, compatible with parallel dask workflows: [multiscale-spatial-image](https://github.com/spatial-image/multiscale-spatial-image)
+- [x] Zarr based intermediate file format for reading and writing multiscale images including their affine transforms (serialized `xarray.DataTree`), compatible with parallel dask workflows
 - CZI input
   - [x] Multi-positioning
   - [x] Light-sheet (multi-view)
+- [x] Imaris input
 - [x] TIF input
 - [x] TIF writing
 
 ## Visualization
+
+### Neuroglancer
+
+See [Neuroglancer](neuroglancer.md).
+
+- [x] Web-based visualization of images together with their affine transforms, no installation required
 
 ### Napari
 
@@ -72,4 +87,5 @@ See [napari-stitcher](https://github.com/multiview-stitcher/napari-stitcher).
 ## Supported usage modes
 - [x] As a library to build custom reconstruction workflows
 - [x] Napari plugin
+- [x] [Browser app](stitching_in_the_browser.md), no installation required
 - [x] Convenience function for processing on HPC

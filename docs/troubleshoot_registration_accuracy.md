@@ -57,14 +57,26 @@ registration.register(
 )
 ```
 
-### Alternative: simple global parameter resolution
+### Alternative methods for global parameter resolution
+
+`shortest_paths` concatenates the pairwise transforms, without optimizing them globally. `linear_two_pass` (experimental) is a fast global method for translations and rigid transforms. See [Global parameter resolution](built_in_methods_global_param_resolution.md) for details.
 
 ```python
 registration.register(
   ...
   groupwise_resolution_method='shortest_paths',
   groupwise_resolution_kwargs={
-      # no options available
+      'reference_view': 0, # optional, index of the view to keep fixed
+  }
+)
+```
+
+```python
+registration.register(
+  ...
+  groupwise_resolution_method='linear_two_pass',
+  groupwise_resolution_kwargs={
+      'transform': 'rigid', # 'translation'
   }
 )
 ```
