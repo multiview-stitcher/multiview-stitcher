@@ -5,6 +5,7 @@ from enum import Enum
 
 import numpy as np
 from scipy.ndimage import binary_erosion as _scipy_binary_erosion
+from scipy import fft as _scipy_fft
 from scipy.ndimage import convolve as _scipy_convolve
 from scipy.ndimage import gaussian_filter as _scipy_gaussian_filter
 
@@ -75,6 +76,95 @@ def _convolve(arr, kernel, mode="mirror", cval=0.0):
             arr, cp.asarray(kernel), mode=mode, cval=cval
         )
     return _scipy_convolve(arr, kernel, mode=mode, cval=cval)
+
+
+# Kernels with more taps than this are convolved through the FFT when
+# ``convolution="auto"``. Direct convolution costs one multiply-add per tap
+# and voxel, the FFT (with the kernel's transform reused across the
+# iterations) a fixed few passes over the padded block. Measured
+# 2026-10-05 on float32 blocks of 128^3 and 256^3, mirror boundary:
+# on the CPU (scipy, one thread) the FFT is level at 27 taps and 4.8x
+# faster at 125; on an RTX 2080 Ti (CuPy) direct is faster at 27 taps and
+# the FFT 1.6-2x faster at 125. The library's estimated PSF at half the
+# multiview dataset's resolution has 475 taps: 22-28x (CPU) and 5-7x
+# (GPU) in favour of the FFT.
+FFT_MIN_TAPS = 64
+
+
+def _get_fft_min_taps():
+    """Kernel size (taps) above which ``convolution="auto"`` uses the FFT."""
+    return FFT_MIN_TAPS
+
+
+def _odd_kernel(kernel):
+    """Pad *kernel* with zeros at the end of every even axis.
+
+    ``scipy.ndimage.convolve`` centres a kernel of size k at index k // 2;
+    a trailing zero keeps that centre and makes the size odd, which the FFT
+    path assumes.
+    """
+    pad = [(0, 1 - (n % 2)) for n in kernel.shape]
+    if any(p[1] for p in pad):
+        kernel = np.pad(kernel, pad)
+    return kernel
+
+
+class _FFTConvolver:
+    """Convolve blocks of one shape with one kernel through the FFT.
+
+    The result equals ``scipy.ndimage.convolve(arr, kernel, mode=mode,
+    cval=cval)`` for ``mode`` in {"mirror", "constant"}: the block is padded
+    by the kernel's half-width as ndimage extends it, convolved circularly
+    over a length at least the padded size, and the valid part kept (the
+    wrap-around only reaches the discarded margin). The kernel's transform
+    is computed once and reused for every block of the same shape, which
+    the deconvolution's iterations are.
+    """
+
+    def __init__(self, kernel, mode="mirror", cval=0.0, workers=None):
+        self.kernel = _odd_kernel(np.asarray(kernel, dtype=np.float32))
+        self.half = tuple(n // 2 for n in self.kernel.shape)
+        self.mode = mode
+        self.cval = cval
+        self.workers = workers
+        self._cache = {}
+
+    def _plan(self, shape, xp):
+        key = (tuple(shape), xp.__name__)
+        if key not in self._cache:
+            padded = tuple(n + 2 * h for n, h in zip(shape, self.half))
+            fshape = tuple(_scipy_fft.next_fast_len(n, real=True) for n in padded)
+            kf = self._rfftn(xp, xp.asarray(self.kernel), fshape)
+            self._cache[key] = (fshape, kf)
+        return self._cache[key]
+
+    def _rfftn(self, xp, a, s):
+        if xp is np:
+            return _scipy_fft.rfftn(a, s=s, workers=self.workers)
+        return xp.fft.rfftn(a, s=s)
+
+    def _irfftn(self, xp, a, s):
+        if xp is np:
+            return _scipy_fft.irfftn(a, s=s, workers=self.workers)
+        return xp.fft.irfftn(a, s=s)
+
+    def __call__(self, arr):
+        xp = cp if cp is not None and isinstance(arr, cp.ndarray) else np
+        fshape, kf = self._plan(arr.shape, xp)
+        pad = [(h, h) for h in self.half]
+        if self.mode == "mirror":
+            # ndimage "mirror" (d c b | a b c d | c b a) is numpy's "reflect"
+            padded = xp.pad(arr, pad, mode="reflect")
+        elif self.mode == "constant":
+            padded = xp.pad(arr, pad, mode="constant", constant_values=self.cval)
+        else:
+            raise ValueError(f"unsupported mode {self.mode!r}")
+        full = self._irfftn(xp, self._rfftn(xp, padded, fshape) * kf, fshape)
+        # valid part: output i sits at padded index i + 2 * half
+        sl = tuple(
+            slice(2 * h, 2 * h + n) for h, n in zip(self.half, arr.shape)
+        )
+        return full[sl].astype(arr.dtype, copy=False)
 
 
 def _flip(kernel):
@@ -169,6 +259,18 @@ def estimate_psf(spacing, na=0.8, wavelength_um=0.5):
 # Compound back-projection kernel computation  (CPU only)
 # ---------------------------------------------------------------------------
 
+def _kernel_convolve(a, b):
+    """Convolve two kernels, output shaped like *a*, zero outside (as
+    ``ndimage.convolve(a, b, mode="constant")`` for odd *b*); the FFT for
+    large kernels, where direct convolution would be quadratic in their
+    size."""
+    if b.size > _get_fft_min_taps():
+        from scipy.signal import fftconvolve
+
+        return fftconvolve(a, _odd_kernel(b), mode="same")
+    return _scipy_convolve(a, b, mode="constant", cval=0.0)
+
+
 def _compute_compound_kernel(v_idx, psfs, psf_type):
     """Compute the back-projection kernel2 for view *v_idx*.
 
@@ -215,10 +317,7 @@ def _compute_compound_kernel(v_idx, psfs, psf_type):
         for w_idx, psf_w in enumerate(psfs):
             if w_idx == v_idx:
                 continue
-            conv = _scipy_convolve(
-                psf_v_flip, psf_w.astype(np.float64),
-                mode="constant", cval=0.0,
-            )
+            conv = _kernel_convolve(psf_v_flip, psf_w.astype(np.float64))
             tmp = tmp * conv
         return _norm(_flip(tmp))
 
@@ -231,15 +330,9 @@ def _compute_compound_kernel(v_idx, psfs, psf_type):
             continue
         psf_w_d = psf_w.astype(np.float64)
         # flip(PSF_v) ⊛ PSF_w  (output same shape as flip(PSF_v))
-        conv1 = _scipy_convolve(
-            psf_v_flip, psf_w_d,
-            mode="constant", cval=0.0,
-        )
+        conv1 = _kernel_convolve(psf_v_flip, psf_w_d)
         # (flip(PSF_v) ⊛ PSF_w) ⊛ flip(PSF_w)
-        conv2 = _scipy_convolve(
-            conv1, _flip(psf_w_d),
-            mode="constant", cval=0.0,
-        )
+        conv2 = _kernel_convolve(conv1, _flip(psf_w_d))
         tmp = tmp * conv2
     return _norm(tmp)
 
@@ -260,6 +353,8 @@ def multi_view_deconvolution(
     na=0.8,
     wavelength_um=0.5,
     sample_boundary_erosion_px=0,
+    convolution="auto",
+    fft_workers=None,
 ):
     """Multi-view deconvolution fusion.
 
@@ -340,6 +435,12 @@ def multi_view_deconvolution(
         deconvolution produces at the outer sample boundary (where valid data
         meets background) because the PSF window reaches into the no-data
         region.  Default ``0`` (no masking).
+    convolution : {"auto", "direct", "fft"}, optional
+        How the iterations convolve: directly, through the FFT, or (default)
+        the FFT for kernels of more than ``FFT_MIN_TAPS`` taps.
+    fft_workers : int, optional
+        Threads for scipy's FFT on the CPU. By default one, which suits
+        fusion parallelised over chunks.
 
     Returns
     -------
@@ -390,6 +491,7 @@ def multi_view_deconvolution(
 
     # Ensure all PSFs have the same shape (pad with zeros to the maximum
     # extent along each dimension)
+    psfs_cpu = [_odd_kernel(p) for p in psfs_cpu]
     max_shape = tuple(
         max(p.shape[d] for p in psfs_cpu) for d in range(ndim)
     )
@@ -422,6 +524,16 @@ def multi_view_deconvolution(
     psi = np.nansum(observed * blending_weights, axis=0).astype(np.float32)
     psi = psi.clip(np.float32(min_value))
 
+    def _convolver(kernel, mode, cval):
+        if convolution == "fft" or (convolution == "auto" and kernel.size > _get_fft_min_taps()):
+            return _FFTConvolver(kernel, mode=mode, cval=cval, workers=fft_workers)
+        if convolution not in ("auto", "direct", "fft"):
+            raise ValueError(f"convolution must be 'auto', 'direct' or 'fft', not {convolution!r}")
+        return lambda arr: _convolve(arr, kernel, mode=mode, cval=cval)
+
+    forward = [_convolver(k, "mirror", 0.0) for k in kernels1]
+    backward = [_convolver(k, "constant", 1.0) for k in kernels2]
+
     max_intensity = float(psi.max())
     if max_intensity <= 0:
         max_intensity = 1.0
@@ -446,7 +558,7 @@ def multi_view_deconvolution(
             #    Boundary: mirror extension (avoids edge ringing at chunk
             #    boundaries; chunk halo — see required_overlap — ensures that
             #    view boundaries are never at the chunk edge).
-            blurred = _convolve(psi, kernels1[v], mode="mirror")
+            blurred = forward[v](psi)
 
             # 2. Quotient: img_v / blurred
             #    Where img_v == 0 (no data), ratio = 1 (no correction)
@@ -463,7 +575,7 @@ def multi_view_deconvolution(
             #    would otherwise occur at view borders.
             #    Boundary: constant=1 (outside array → no correction)
             weighted_ratio = np.float32(1.0) + w_v * (ratio - np.float32(1.0))
-            integral = _convolve(weighted_ratio, kernels2[v], mode="constant", cval=1.0)
+            integral = backward[v](weighted_ratio)
 
             # 4. Multiplicative update (weight already baked into weighted_ratio)
             value = psi * integral

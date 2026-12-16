@@ -6,10 +6,12 @@ from multiview_stitcher import fusion, sample_data
 from multiview_stitcher import spatial_image_utils as si_utils
 from multiview_stitcher.fusion.mv_deconv import (
     PSFType,
+    _FFTConvolver,
     multi_view_deconvolution,
     estimate_psf,
     make_gaussian_psf,
 )
+from scipy import ndimage
 
 
 # ---------------------------------------------------------------------------
@@ -222,3 +224,29 @@ def test_fuse_pipeline_mv_deconvolution_has_no_tile_border_artefacts():
         f"border_diffs={border_diffs}, "
         f"mean_overlap_diff={mean_overlap_diff}"
     )
+
+
+# ---------------------------------------------------------------------------
+# FFT convolution
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kernel_shape", [(5, 7, 9), (4, 6, 5), (15, 3, 21)])
+@pytest.mark.parametrize("mode,cval", [("mirror", 0.0), ("constant", 1.0)])
+def test_fft_convolution_matches_ndimage(kernel_shape, mode, cval):
+    rng = np.random.default_rng(0)
+    arr = rng.random((40, 33, 27)).astype(np.float32)
+    kernel = rng.random(kernel_shape).astype(np.float32)
+    ref = ndimage.convolve(arr, kernel, mode=mode, cval=cval)
+    out = _FFTConvolver(kernel, mode=mode, cval=cval)(arr)
+    assert out.shape == ref.shape and out.dtype == arr.dtype
+    np.testing.assert_allclose(out, ref, rtol=0, atol=1e-5 * np.abs(ref).max())
+
+
+def test_mv_deconvolution_fft_matches_direct():
+    views, weights = _make_views(3, (24, 20, 18))
+    psfs = [make_gaussian_psf([2.0, 1.0, 1.0])] * 3
+    kw = dict(psfs=psfs, n_iterations=3)
+    direct = multi_view_deconvolution(views, weights, convolution="direct", **kw)
+    fft = multi_view_deconvolution(views, weights, convolution="fft", **kw)
+    np.testing.assert_allclose(fft, direct, rtol=1e-3, atol=1e-2)
+
