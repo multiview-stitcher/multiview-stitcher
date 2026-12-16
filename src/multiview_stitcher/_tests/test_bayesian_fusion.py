@@ -250,3 +250,29 @@ def test_mv_deconvolution_fft_matches_direct():
     fft = multi_view_deconvolution(views, weights, convolution="fft", **kw)
     np.testing.assert_allclose(fft, direct, rtol=1e-3, atol=1e-2)
 
+
+@pytest.mark.parametrize("threads", [None, 4])
+def test_mv_deconvolution_host_fast_path_matches_general(monkeypatch, threads):
+    from multiview_stitcher.fusion import mv_deconv
+
+    views, weights = _make_views(3, (26, 22, 20))
+    views[1, :5] = np.nan   # a view that does not cover everything
+    weights[1, :5] = 0.0
+    kw = dict(psfs=[make_gaussian_psf([2.0, 1.0, 1.0])] * 3, n_iterations=3,
+              convolution="fft", cpu_threads=threads)
+    fast = multi_view_deconvolution(views, weights, **kw)
+    monkeypatch.setattr(mv_deconv, "_FAST_HOST_PATH", False)
+    general = multi_view_deconvolution(views, weights, **kw)
+    np.testing.assert_allclose(fast, general, rtol=1e-6, atol=1e-4)
+
+
+@pytest.mark.parametrize("shape", [(9, 40, 33), (40, 3, 30)])
+def test_fft_in_place_padding_matches_pad(shape):
+    rng = np.random.default_rng(1)
+    arr = rng.random(shape).astype(np.float32)
+    kernel = rng.random((7, 5, 9)).astype(np.float32)
+    for mode, cval in (("mirror", 0.0), ("constant", 1.0)):
+        conv = _FFTConvolver(kernel, mode=mode, cval=cval)
+        ref = ndimage.convolve(arr, kernel, mode=mode, cval=cval)
+        for _ in range(2):   # the buffer is reused
+            np.testing.assert_allclose(conv(arr), ref, rtol=0, atol=1e-5 * np.abs(ref).max())

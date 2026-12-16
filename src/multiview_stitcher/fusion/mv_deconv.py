@@ -118,12 +118,16 @@ class _FFTConvolver:
     over a length at least the padded size, and the valid part kept (the
     wrap-around only reaches the discarded margin). The kernel's transform
     is computed once and reused for every block of the same shape, which
-    the deconvolution's iterations are.
+    the deconvolution's iterations are. On mutable arrays (NumPy, CuPy) the
+    padded block is written straight into a zeroed buffer of the
+    transform's size, reused between calls.
     """
 
     def __init__(self, kernel, mode="mirror", cval=0.0, workers=None):
         self.kernel = _odd_kernel(np.asarray(kernel, dtype=np.float32))
         self.half = tuple(n // 2 for n in self.kernel.shape)
+        if mode not in ("mirror", "constant"):
+            raise ValueError(f"unsupported mode {mode!r}")
         self.mode = mode
         self.cval = cval
         self.workers = workers
@@ -135,10 +139,10 @@ class _FFTConvolver:
             padded = tuple(n + 2 * h for n, h in zip(shape, self.half))
             fshape = tuple(_scipy_fft.next_fast_len(n, real=True) for n in padded)
             kf = self._rfftn(xp, xp.asarray(self.kernel), fshape)
-            self._cache[key] = (fshape, kf)
+            self._cache[key] = {"fshape": fshape, "kf": kf, "buf": None}
         return self._cache[key]
 
-    def _rfftn(self, xp, a, s):
+    def _rfftn(self, xp, a, s=None):
         if xp is np:
             return _scipy_fft.rfftn(a, s=s, workers=self.workers)
         return xp.fft.rfftn(a, s=s)
@@ -148,23 +152,76 @@ class _FFTConvolver:
             return _scipy_fft.irfftn(a, s=s, workers=self.workers)
         return xp.fft.irfftn(a, s=s)
 
+    def _padded_in_place(self, arr, plan, xp):
+        """The padded block in the plan's reusable buffer (NumPy, CuPy)."""
+        if plan["buf"] is None:
+            # zeros, not empty: the tail beyond the padded block never reaches
+            # the kept output in exact arithmetic, but the transform mixes
+            # every value, and uninitialised memory there (huge, or not even
+            # finite) set the float32 rounding of the whole result; only the
+            # padded block is rewritten on later calls, so the tail stays zero
+            plan["buf"] = xp.zeros(plan["fshape"], dtype=np.float32)
+        buf = plan["buf"]
+        n = arr.shape
+        region = buf[tuple(slice(0, m + 2 * h) for m, h in zip(n, self.half))]
+        region[tuple(slice(h, h + m) for m, h in zip(n, self.half))] = arr
+        for d, (m, h) in enumerate(zip(n, self.half)):
+            if h == 0:
+                continue
+            def ax(sl):
+                return (slice(None),) * d + (sl,)
+            if self.mode == "mirror":
+                # ndimage "mirror": d c b | a b c d | c b a
+                region[ax(slice(0, h))] = region[ax(slice(2 * h, h, -1))]
+                region[ax(slice(h + m, m + 2 * h))] = region[ax(slice(h + m - 2, m - 2 if m > 2 else None, -1))]
+            else:
+                region[ax(slice(0, h))] = self.cval
+                region[ax(slice(h + m, m + 2 * h))] = self.cval
+        return buf
+
     def __call__(self, arr):
-        xp = cp if cp is not None and isinstance(arr, cp.ndarray) else np
-        fshape, kf = self._plan(arr.shape, xp)
-        pad = [(h, h) for h in self.half]
-        if self.mode == "mirror":
-            # ndimage "mirror" (d c b | a b c d | c b a) is numpy's "reflect"
-            padded = xp.pad(arr, pad, mode="reflect")
-        elif self.mode == "constant":
-            padded = xp.pad(arr, pad, mode="constant", constant_values=self.cval)
+        xp = (cp if cp is not None and isinstance(arr, cp.ndarray) else np)
+        plan = self._plan(arr.shape, xp)
+        fshape = plan["fshape"]
+        mutable = xp is np or xp.__name__ == "cupy"
+        if mutable and all(h < m for h, m in zip(self.half, arr.shape)):
+            spectrum = self._rfftn(xp, self._padded_in_place(arr, plan, xp))
         else:
-            raise ValueError(f"unsupported mode {self.mode!r}")
-        full = self._irfftn(xp, self._rfftn(xp, padded, fshape) * kf, fshape)
+            pad = [(h, h) for h in self.half]
+            if self.mode == "mirror":
+                # ndimage "mirror" (d c b | a b c d | c b a) is numpy's "reflect"
+                padded = xp.pad(arr, pad, mode="reflect")
+            else:
+                padded = xp.pad(arr, pad, mode="constant", constant_values=self.cval)
+            spectrum = self._rfftn(xp, padded, fshape)
+        full = self._irfftn(xp, spectrum * plan["kf"], fshape)
         # valid part: output i sits at padded index i + 2 * half
         sl = tuple(
             slice(2 * h, 2 * h + n) for h, n in zip(self.half, arr.shape)
         )
         return full[sl].astype(arr.dtype, copy=False)
+
+
+# The in-place host path of the iterations; the general path below is the
+# reference it is tested against.
+_FAST_HOST_PATH = True
+
+
+def _slab_map(func, arrays, threads):
+    """Apply ``func`` to matching slabs (along axis 0) of NumPy arrays in threads.
+
+    NumPy's element-wise operations release the GIL, so slabs of a large
+    block run in parallel; ``func`` must work in place on its slabs."""
+    n = arrays[0].shape[0]
+    if not threads or threads <= 1 or n < 2:
+        func(*arrays)
+        return
+    from concurrent.futures import ThreadPoolExecutor
+
+    bounds = np.linspace(0, n, min(threads, n) + 1).astype(int)
+    with ThreadPoolExecutor(len(bounds) - 1) as pool:
+        list(pool.map(lambda ab: func(*(a[ab[0]:ab[1]] for a in arrays)),
+                      zip(bounds[:-1], bounds[1:])))
 
 
 def _flip(kernel):
@@ -271,6 +328,32 @@ def _kernel_convolve(a, b):
     return _scipy_convolve(a, b, mode="constant", cval=0.0)
 
 
+# Compound kernels depend only on the views' PSFs and the update rule, which
+# are the same for every output chunk of a fusion; computing them costs
+# seconds for measured PSFs (3.8 s for the five 133 x 11 x 129 kernels of
+# the multiview dataset at half resolution) against a fraction of that for
+# an iteration on the chunk. They are kept per process, keyed by content.
+_COMPOUND_CACHE = {}
+_COMPOUND_CACHE_MAX = 16
+
+
+def _compound_kernels(psfs, psf_type):
+    import hashlib
+
+    h = hashlib.sha1(str(psf_type).encode())
+    for p in psfs:
+        h.update(str(p.shape).encode())
+        h.update(np.ascontiguousarray(p).tobytes())
+    key = h.hexdigest()
+    if key not in _COMPOUND_CACHE:
+        if len(_COMPOUND_CACHE) >= _COMPOUND_CACHE_MAX:
+            _COMPOUND_CACHE.pop(next(iter(_COMPOUND_CACHE)))
+        _COMPOUND_CACHE[key] = [
+            _compute_compound_kernel(v, psfs, psf_type) for v in range(len(psfs))
+        ]
+    return _COMPOUND_CACHE[key]
+
+
 def _compute_compound_kernel(v_idx, psfs, psf_type):
     """Compute the back-projection kernel2 for view *v_idx*.
 
@@ -354,7 +437,7 @@ def multi_view_deconvolution(
     wavelength_um=0.5,
     sample_boundary_erosion_px=0,
     convolution="auto",
-    fft_workers=None,
+    cpu_threads=None,
 ):
     """Multi-view deconvolution fusion.
 
@@ -438,9 +521,10 @@ def multi_view_deconvolution(
     convolution : {"auto", "direct", "fft"}, optional
         How the iterations convolve: directly, through the FFT, or (default)
         the FFT for kernels of more than ``FFT_MIN_TAPS`` taps.
-    fft_workers : int, optional
-        Threads for scipy's FFT on the CPU. By default one, which suits
-        fusion parallelised over chunks.
+    cpu_threads : int, optional
+        Threads for the FFTs and the element-wise steps on the CPU. By
+        default one, which suits fusion parallelised over chunks; a single
+        large chunk wants the machine's cores.
 
     Returns
     -------
@@ -512,10 +596,7 @@ def multi_view_deconvolution(
     # kernels stay as numpy arrays; _convolve handles device transfer
     logger.info("Computing compound back-projection kernels (psf_type=%s) ...", psf_type)
     kernels1 = psfs_cpu
-    kernels2 = [
-        _compute_compound_kernel(v, psfs_cpu, psf_type)
-        for v in range(n_views)
-    ]
+    kernels2 = _compound_kernels(psfs_cpu, psf_type)
     logger.info("PSF shape: %s", psfs_cpu[0].shape)
 
     # ------------------------------------------------------------------
@@ -526,7 +607,7 @@ def multi_view_deconvolution(
 
     def _convolver(kernel, mode, cval):
         if convolution == "fft" or (convolution == "auto" and kernel.size > _get_fft_min_taps()):
-            return _FFTConvolver(kernel, mode=mode, cval=cval, workers=fft_workers)
+            return _FFTConvolver(kernel, mode=mode, cval=cval, workers=cpu_threads)
         if convolution not in ("auto", "direct", "fft"):
             raise ValueError(f"convolution must be 'auto', 'direct' or 'fft', not {convolution!r}")
         return lambda arr: _convolve(arr, kernel, mode=mode, cval=cval)
@@ -548,7 +629,37 @@ def multi_view_deconvolution(
     # convergence everywhere and eliminating seam artefacts at view
     # boundaries where some views taper to zero.
     logger.info("Starting %d iteration(s) ...", n_iterations)
-    for _it in range(n_iterations):
+    if _FAST_HOST_PATH and isinstance(psi, np.ndarray) and lambda_reg <= 0:
+        # The same arithmetic in place, in slabs over threads: at a few
+        # hundred megavoxels per view the element-wise steps, single
+        # threaded with their temporaries, cost five times the FFTs.
+        # The weight is zeroed outside the view once, which gives the
+        # ratio of 1 there that the general path sets explicitly.
+        w_eff = np.where(view_coverage, blending_weights, np.float32(0.0)).astype(np.float32)
+        min_v = np.float32(min_value)
+
+        def _ratio(blurred, img, w):
+            np.maximum(blurred, min_v, out=blurred)
+            np.divide(img, blurred, out=blurred)
+            blurred -= np.float32(1.0)
+            blurred *= w
+            blurred += np.float32(1.0)
+
+        def _update(psi_s, integral):
+            psi_s *= integral
+            np.fmax(psi_s, min_v, out=psi_s)   # NaN -> min_value, as below
+
+        for _it in range(n_iterations):
+            logger.debug("Iteration %d / %d", _it + 1, n_iterations)
+            for v in range(n_views):
+                blurred = forward[v](psi)   # a fresh array (a view of the FFT's output)
+                _slab_map(_ratio, (blurred, observed[v], w_eff[v]), cpu_threads)
+                integral = backward[v](blurred)
+                _slab_map(_update, (psi, integral), cpu_threads)
+        n_iterations_general = 0
+    else:
+        n_iterations_general = n_iterations
+    for _it in range(n_iterations_general):
         logger.debug("Iteration %d / %d", _it + 1, n_iterations)
         for v in range(n_views):
             w_v = blending_weights[v]    # cosine-taper weight; 0 outside view
