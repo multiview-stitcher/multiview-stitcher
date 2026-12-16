@@ -109,6 +109,48 @@ def _odd_kernel(kernel):
     return kernel
 
 
+def _scipy_r2c_c2r():
+    """SciPy's own r2c / c2r with an output argument, or None.
+
+    ``scipy.fft.rfftn`` and ``irfftn`` call these with ``out=None``, so every
+    call maps a fresh array of the transform's size, which the kernel faults
+    in and zeroes anew (with NumPy's huge-page advice, compacting memory to do
+    so; 2026-10-17). Called directly with reusable outputs they compute the
+    same transforms with the same arguments. Private SciPy API (ducc, SciPy
+    1.18): without it, or with another signature, the public functions are
+    used, and the test compares both bit for bit.
+    """
+    try:
+        from scipy.fft._duccfft import pyduccfft as pfft
+        from scipy.fft._duccfft.helper import _normalization, _workers
+    except ImportError:
+        return None
+    return pfft.r2c, pfft.c2r, _normalization, _workers
+
+
+_R2C_C2R = _scipy_r2c_c2r()
+
+
+class _FFTWorkspace:
+    """Buffers shared by the convolvers of one deconvolution (NumPy only).
+
+    One padded input, one spectrum and one output per transform shape, instead
+    of one input per convolver and two fresh arrays per call. A convolver's
+    result is then a view of the shared output, valid until the next call of
+    any convolver on the same workspace: only for callers that consume each
+    result before the next convolution (the in-place host paths).
+    """
+
+    def __init__(self):
+        self._bufs = {}
+
+    def get(self, key, shape, dtype, zero=False):
+        k = (key, tuple(shape), np.dtype(dtype).str)
+        if k not in self._bufs:
+            self._bufs[k] = (np.zeros if zero else np.empty)(shape, dtype=dtype)
+        return self._bufs[k]
+
+
 class _FFTConvolver:
     """Convolve blocks of one shape with one kernel through the FFT.
 
@@ -120,10 +162,12 @@ class _FFTConvolver:
     is computed once and reused for every block of the same shape, which
     the deconvolution's iterations are. On mutable arrays (NumPy, CuPy) the
     padded block is written straight into a zeroed buffer of the
-    transform's size, reused between calls.
+    transform's size, reused between calls; with a ``workspace`` (NumPy) that
+    buffer, the spectrum and the output are shared with the workspace's other
+    convolvers and nothing of the block's size is allocated per call.
     """
 
-    def __init__(self, kernel, mode="mirror", cval=0.0, workers=None):
+    def __init__(self, kernel, mode="mirror", cval=0.0, workers=None, workspace=None):
         self.kernel = _odd_kernel(np.asarray(kernel, dtype=np.float32))
         self.half = tuple(n // 2 for n in self.kernel.shape)
         if mode not in ("mirror", "constant"):
@@ -131,6 +175,7 @@ class _FFTConvolver:
         self.mode = mode
         self.cval = cval
         self.workers = workers
+        self.workspace = workspace
         self._cache = {}
 
     def _plan(self, shape, xp):
@@ -154,6 +199,10 @@ class _FFTConvolver:
 
     def _padded_in_place(self, arr, plan, xp):
         """The padded block in the plan's reusable buffer (NumPy, CuPy)."""
+        if plan["buf"] is None and self.workspace is not None and xp is np:
+            # shared by the convolvers with this transform shape and half-width:
+            # each call rewrites the whole padded block, the tail stays zero
+            plan["buf"] = self.workspace.get(("in", self.half), plan["fshape"], np.float32, zero=True)
         if plan["buf"] is None:
             # zeros, not empty: the tail beyond the padded block never reaches
             # the kept output in exact arithmetic, but the transform mixes
@@ -184,7 +233,21 @@ class _FFTConvolver:
         plan = self._plan(arr.shape, xp)
         fshape = plan["fshape"]
         mutable = xp is np or xp.__name__ == "cupy"
-        if mutable and all(h < m for h, m in zip(self.half, arr.shape)):
+        in_place = mutable and all(h < m for h, m in zip(self.half, arr.shape))
+        if in_place and xp is np and self.workspace is not None and _R2C_C2R is not None:
+            r2c, c2r, normalization, workers_of = _R2C_C2R
+            buf = self._padded_in_place(arr, plan, xp)
+            axes = tuple(range(buf.ndim))
+            workers = workers_of(self.workers)
+            spec_shape = fshape[:-1] + (fshape[-1] // 2 + 1,)
+            spectrum = r2c(buf, axes, True, normalization(None, True),
+                           self.workspace.get("spec", spec_shape, np.complex64), workers)
+            spectrum *= plan["kf"]
+            full = c2r(spectrum, axes, fshape[-1], False, normalization(None, False),
+                       self.workspace.get("out", fshape, np.float32), workers)
+            sl = tuple(slice(2 * h, 2 * h + n) for h, n in zip(self.half, arr.shape))
+            return full[sl].astype(arr.dtype, copy=False)
+        if in_place:
             spectrum = self._rfftn(xp, self._padded_in_place(arr, plan, xp))
         else:
             pad = [(h, h) for h in self.half]
@@ -194,7 +257,12 @@ class _FFTConvolver:
             else:
                 padded = xp.pad(arr, pad, mode="constant", constant_values=self.cval)
             spectrum = self._rfftn(xp, padded, fshape)
-        full = self._irfftn(xp, spectrum * plan["kf"], fshape)
+        if mutable:
+            # in place: one array of the transform's size fewer per call
+            spectrum *= plan["kf"]
+        else:
+            spectrum = spectrum * plan["kf"]
+        full = self._irfftn(xp, spectrum, fshape)
         # valid part: output i sits at padded index i + 2 * half
         sl = tuple(
             slice(2 * h, 2 * h + n) for h, n in zip(self.half, arr.shape)
@@ -605,11 +673,18 @@ def multi_view_deconvolution(
     psi = np.nansum(observed * blending_weights, axis=0).astype(np.float32)
     psi = psi.clip(np.float32(min_value))
 
+    # The in-place host paths below consume every convolution's result before
+    # the next one, so their convolvers share one set of FFT buffers.
+    fast_host = _FAST_HOST_PATH and isinstance(psi, np.ndarray) and lambda_reg <= 0
+    workspace = _FFTWorkspace() if fast_host else None
+
     def _convolver(kernel, mode, cval):
-        if convolution == "fft" or (convolution == "auto" and kernel.size > _get_fft_min_taps()):
-            return _FFTConvolver(kernel, mode=mode, cval=cval, workers=cpu_threads)
         if convolution not in ("auto", "direct", "fft"):
             raise ValueError(f"convolution must be 'auto', 'direct' or 'fft', not {convolution!r}")
+        if convolution == "fft" or (
+            convolution == "auto" and kernel.size > _get_fft_min_taps()
+        ):
+            return _FFTConvolver(kernel, mode=mode, cval=cval, workers=cpu_threads, workspace=workspace)
         return lambda arr: _convolve(arr, kernel, mode=mode, cval=cval)
 
     forward = [_convolver(k, "mirror", 0.0) for k in kernels1]
@@ -629,7 +704,8 @@ def multi_view_deconvolution(
     # convergence everywhere and eliminating seam artefacts at view
     # boundaries where some views taper to zero.
     logger.info("Starting %d iteration(s) ...", n_iterations)
-    if _FAST_HOST_PATH and isinstance(psi, np.ndarray) and lambda_reg <= 0:
+    n_iterations_seq = n_iterations
+    if n_iterations_seq and fast_host:
         # The same arithmetic in place, in slabs over threads: at a few
         # hundred megavoxels per view the element-wise steps, single
         # threaded with their temporaries, cost five times the FFTs.
@@ -649,7 +725,7 @@ def multi_view_deconvolution(
             psi_s *= integral
             np.fmax(psi_s, min_v, out=psi_s)   # NaN -> min_value, as below
 
-        for _it in range(n_iterations):
+        for _it in range(n_iterations_seq):
             logger.debug("Iteration %d / %d", _it + 1, n_iterations)
             for v in range(n_views):
                 blurred = forward[v](psi)   # a fresh array (a view of the FFT's output)
@@ -658,7 +734,7 @@ def multi_view_deconvolution(
                 _slab_map(_update, (psi, integral), cpu_threads)
         n_iterations_general = 0
     else:
-        n_iterations_general = n_iterations
+        n_iterations_general = n_iterations_seq
     for _it in range(n_iterations_general):
         logger.debug("Iteration %d / %d", _it + 1, n_iterations)
         for v in range(n_views):

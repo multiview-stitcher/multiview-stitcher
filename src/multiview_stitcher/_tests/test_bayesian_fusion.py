@@ -276,3 +276,37 @@ def test_fft_in_place_padding_matches_pad(shape):
         ref = ndimage.convolve(arr, kernel, mode=mode, cval=cval)
         for _ in range(2):   # the buffer is reused
             np.testing.assert_allclose(conv(arr), ref, rtol=0, atol=1e-5 * np.abs(ref).max())
+
+
+@pytest.mark.parametrize("shape", [(9, 40, 33), (24, 31, 17)])
+def test_fft_workspace_is_identical_to_public_scipy(shape):
+    from multiview_stitcher.fusion import mv_deconv
+
+    if mv_deconv._R2C_C2R is None:
+        pytest.skip("SciPy without the ducc r2c/c2r")
+    rng = np.random.default_rng(2)
+    kernels = [rng.random((7, 5, 9)).astype(np.float32) for _ in range(3)]
+    ws = mv_deconv._FFTWorkspace()
+    for mode, cval in (("mirror", 0.0), ("constant", 1.0)):
+        shared = [_FFTConvolver(k, mode=mode, cval=cval, workspace=ws) for k in kernels]
+        public = [_FFTConvolver(k, mode=mode, cval=cval) for k in kernels]
+        for _ in range(2):   # the buffers are reused, across convolvers too
+            for s_conv, p_conv in zip(shared, public):
+                arr = rng.random(shape).astype(np.float32)
+                np.testing.assert_array_equal(s_conv(arr), p_conv(arr))
+
+
+def test_mv_deconvolution_fft_workspace_is_identical(monkeypatch):
+    from multiview_stitcher.fusion import mv_deconv
+
+    views, weights = _make_views(3, (26, 22, 20))
+    views[1, :5] = np.nan
+    weights[1, :5] = 0.0
+    kw = dict(psfs=[make_gaussian_psf([2.0, 1.0, 1.0]), make_gaussian_psf([1.0, 2.0, 1.0]),
+                    make_gaussian_psf([1.0, 1.0, 2.0])],
+              n_iterations=3, convolution="fft")
+    shared = multi_view_deconvolution(views, weights, **kw)
+    monkeypatch.setattr(mv_deconv, "_R2C_C2R", None)
+    public = multi_view_deconvolution(views, weights, **kw)
+    np.testing.assert_array_equal(shared, public)
+
