@@ -310,3 +310,16 @@ def test_mv_deconvolution_fft_workspace_is_identical(monkeypatch):
     public = multi_view_deconvolution(views, weights, **kw)
     np.testing.assert_array_equal(shared, public)
 
+
+def test_kernel_spectrum_cache_is_shared_read_only_and_bounded(monkeypatch):
+    from multiview_stitcher.fusion import mv_deconv
+
+    monkeypatch.setattr(mv_deconv, "_SPECTRUM_CACHE", {})
+    k = np.random.default_rng(3).random((5, 3, 7)).astype(np.float32)
+    a = _FFTConvolver(k)._plan((20, 18, 16), np)["kf"]
+    b = _FFTConvolver(k.copy())._plan((20, 18, 16), np)["kf"]
+    assert a is b and not a.flags.writeable           # one spectrum for every chunk of that shape
+    assert mv_deconv._spectrum_cache_bytes() == a.nbytes
+    monkeypatch.setattr(mv_deconv, "SPECTRUM_CACHE_MAX_BYTES", a.nbytes)
+    _FFTConvolver(k)._plan((22, 18, 16), np)          # another shape evicts the older entry
+    assert len(mv_deconv._SPECTRUM_CACHE) == 1

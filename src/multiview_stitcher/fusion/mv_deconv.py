@@ -1,6 +1,7 @@
 """Multi-view deconvolution fusion."""
 
 import logging
+import threading
 from enum import Enum
 
 import numpy as np
@@ -151,6 +152,48 @@ class _FFTWorkspace:
         return self._bufs[k]
 
 
+# The kernels' spectra at a block's transform shape, shared by every chunk of a
+# deconvolution: they depend only on the kernel and the shape, and each chunk in
+# flight computed and held its own (ten per chunk for five views, 3.2 GB for the
+# matched multiview deconvolution's 388 x 268 x 384 blocks: half a chunk's memory,
+# which held the host at 11 chunks in flight instead of 16; 2026-10-19). Read-only
+# once stored; bounded by bytes, least recently used out first.
+_SPECTRUM_CACHE = {}
+_SPECTRUM_CACHE_LOCK = threading.Lock()
+SPECTRUM_CACHE_MAX_BYTES = 8 * 2**30
+
+
+def _get_spectrum_cache_max_bytes():
+    """Bytes of kernel spectra a process keeps for later chunks."""
+    return SPECTRUM_CACHE_MAX_BYTES
+
+
+def _spectrum_cache_bytes():
+    with _SPECTRUM_CACHE_LOCK:
+        return sum(v.nbytes for v in _SPECTRUM_CACHE.values())
+
+
+def _cached_kernel_spectrum(kernel, fshape, compute):
+    """The spectrum of *kernel* at *fshape* (NumPy), from the shared cache or computed once by *compute*."""
+    import hashlib
+
+    key = (hashlib.sha1(np.ascontiguousarray(kernel).tobytes()).hexdigest(), kernel.shape, tuple(fshape))
+    with _SPECTRUM_CACHE_LOCK:
+        kf = _SPECTRUM_CACHE.pop(key, None)
+        if kf is not None:
+            _SPECTRUM_CACHE[key] = kf   # most recently used last
+            return kf
+    kf = compute()
+    kf.flags.writeable = False
+    with _SPECTRUM_CACHE_LOCK:
+        kf = _SPECTRUM_CACHE.setdefault(key, kf)
+        total = sum(v.nbytes for v in _SPECTRUM_CACHE.values())
+        while total > _get_spectrum_cache_max_bytes() and len(_SPECTRUM_CACHE) > 1:
+            old = _SPECTRUM_CACHE.pop(next(iter(_SPECTRUM_CACHE)))
+            total -= old.nbytes
+    return kf
+
+
 class _FFTConvolver:
     """Convolve blocks of one shape with one kernel through the FFT.
 
@@ -183,7 +226,10 @@ class _FFTConvolver:
         if key not in self._cache:
             padded = tuple(n + 2 * h for n, h in zip(shape, self.half))
             fshape = tuple(_scipy_fft.next_fast_len(n, real=True) for n in padded)
-            kf = self._rfftn(xp, xp.asarray(self.kernel), fshape)
+            if xp is np:
+                kf = _cached_kernel_spectrum(self.kernel, fshape, lambda: self._rfftn(xp, self.kernel, fshape))
+            else:
+                kf = self._rfftn(xp, xp.asarray(self.kernel), fshape)
             self._cache[key] = {"fshape": fshape, "kf": kf, "buf": None}
         return self._cache[key]
 
