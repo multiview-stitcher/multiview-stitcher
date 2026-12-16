@@ -6,10 +6,12 @@ from multiview_stitcher import fusion, sample_data
 from multiview_stitcher import spatial_image_utils as si_utils
 from multiview_stitcher.fusion.mv_deconv import (
     PSFType,
+    _FFTConvolver,
     multi_view_deconvolution,
     estimate_psf,
     make_gaussian_psf,
 )
+from scipy import ndimage
 
 
 # ---------------------------------------------------------------------------
@@ -222,3 +224,102 @@ def test_fuse_pipeline_mv_deconvolution_has_no_tile_border_artefacts():
         f"border_diffs={border_diffs}, "
         f"mean_overlap_diff={mean_overlap_diff}"
     )
+
+
+# ---------------------------------------------------------------------------
+# FFT convolution
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kernel_shape", [(5, 7, 9), (4, 6, 5), (15, 3, 21)])
+@pytest.mark.parametrize("mode,cval", [("mirror", 0.0), ("constant", 1.0)])
+def test_fft_convolution_matches_ndimage(kernel_shape, mode, cval):
+    rng = np.random.default_rng(0)
+    arr = rng.random((40, 33, 27)).astype(np.float32)
+    kernel = rng.random(kernel_shape).astype(np.float32)
+    ref = ndimage.convolve(arr, kernel, mode=mode, cval=cval)
+    out = _FFTConvolver(kernel, mode=mode, cval=cval)(arr)
+    assert out.shape == ref.shape and out.dtype == arr.dtype
+    np.testing.assert_allclose(out, ref, rtol=0, atol=1e-5 * np.abs(ref).max())
+
+
+def test_mv_deconvolution_fft_matches_direct():
+    views, weights = _make_views(3, (24, 20, 18))
+    psfs = [make_gaussian_psf([2.0, 1.0, 1.0])] * 3
+    kw = dict(psfs=psfs, n_iterations=3)
+    direct = multi_view_deconvolution(views, weights, convolution="direct", **kw)
+    fft = multi_view_deconvolution(views, weights, convolution="fft", **kw)
+    np.testing.assert_allclose(fft, direct, rtol=1e-3, atol=1e-2)
+
+
+@pytest.mark.parametrize("threads", [None, 4])
+def test_mv_deconvolution_host_fast_path_matches_general(monkeypatch, threads):
+    from multiview_stitcher.fusion import mv_deconv
+
+    views, weights = _make_views(3, (26, 22, 20))
+    views[1, :5] = np.nan   # a view that does not cover everything
+    weights[1, :5] = 0.0
+    kw = dict(psfs=[make_gaussian_psf([2.0, 1.0, 1.0])] * 3, n_iterations=3,
+              convolution="fft", cpu_threads=threads)
+    fast = multi_view_deconvolution(views, weights, **kw)
+    monkeypatch.setattr(mv_deconv, "_FAST_HOST_PATH", False)
+    general = multi_view_deconvolution(views, weights, **kw)
+    np.testing.assert_allclose(fast, general, rtol=1e-6, atol=1e-4)
+
+
+@pytest.mark.parametrize("shape", [(9, 40, 33), (40, 3, 30)])
+def test_fft_in_place_padding_matches_pad(shape):
+    rng = np.random.default_rng(1)
+    arr = rng.random(shape).astype(np.float32)
+    kernel = rng.random((7, 5, 9)).astype(np.float32)
+    for mode, cval in (("mirror", 0.0), ("constant", 1.0)):
+        conv = _FFTConvolver(kernel, mode=mode, cval=cval)
+        ref = ndimage.convolve(arr, kernel, mode=mode, cval=cval)
+        for _ in range(2):   # the buffer is reused
+            np.testing.assert_allclose(conv(arr), ref, rtol=0, atol=1e-5 * np.abs(ref).max())
+
+
+@pytest.mark.parametrize("shape", [(9, 40, 33), (24, 31, 17)])
+def test_fft_workspace_is_identical_to_public_scipy(shape):
+    from multiview_stitcher.fusion import mv_deconv
+
+    if mv_deconv._R2C_C2R is None:
+        pytest.skip("SciPy without the ducc r2c/c2r")
+    rng = np.random.default_rng(2)
+    kernels = [rng.random((7, 5, 9)).astype(np.float32) for _ in range(3)]
+    ws = mv_deconv._FFTWorkspace()
+    for mode, cval in (("mirror", 0.0), ("constant", 1.0)):
+        shared = [_FFTConvolver(k, mode=mode, cval=cval, workspace=ws) for k in kernels]
+        public = [_FFTConvolver(k, mode=mode, cval=cval) for k in kernels]
+        for _ in range(2):   # the buffers are reused, across convolvers too
+            for s_conv, p_conv in zip(shared, public):
+                arr = rng.random(shape).astype(np.float32)
+                np.testing.assert_array_equal(s_conv(arr), p_conv(arr))
+
+
+def test_mv_deconvolution_fft_workspace_is_identical(monkeypatch):
+    from multiview_stitcher.fusion import mv_deconv
+
+    views, weights = _make_views(3, (26, 22, 20))
+    views[1, :5] = np.nan
+    weights[1, :5] = 0.0
+    kw = dict(psfs=[make_gaussian_psf([2.0, 1.0, 1.0]), make_gaussian_psf([1.0, 2.0, 1.0]),
+                    make_gaussian_psf([1.0, 1.0, 2.0])],
+              n_iterations=3, convolution="fft")
+    shared = multi_view_deconvolution(views, weights, **kw)
+    monkeypatch.setattr(mv_deconv, "_R2C_C2R", None)
+    public = multi_view_deconvolution(views, weights, **kw)
+    np.testing.assert_array_equal(shared, public)
+
+
+def test_kernel_spectrum_cache_is_shared_read_only_and_bounded(monkeypatch):
+    from multiview_stitcher.fusion import mv_deconv
+
+    monkeypatch.setattr(mv_deconv, "_SPECTRUM_CACHE", {})
+    k = np.random.default_rng(3).random((5, 3, 7)).astype(np.float32)
+    a = _FFTConvolver(k)._plan((20, 18, 16), np)["kf"]
+    b = _FFTConvolver(k.copy())._plan((20, 18, 16), np)["kf"]
+    assert a is b and not a.flags.writeable           # one spectrum for every chunk of that shape
+    assert mv_deconv._spectrum_cache_bytes() == a.nbytes
+    monkeypatch.setattr(mv_deconv, "SPECTRUM_CACHE_MAX_BYTES", a.nbytes)
+    _FFTConvolver(k)._plan((22, 18, 16), np)          # another shape evicts the older entry
+    assert len(mv_deconv._SPECTRUM_CACHE) == 1
