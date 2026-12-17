@@ -403,7 +403,9 @@ def get_blending_weights(
     - are not normalized
     - are not pixel perfect at the edges and need to be restricted
       to valid regions in the target space (done in fusion function)
-    - should be non-zero for all valid pixels in the target space
+    - are positive everywhere unless a shrink distance is given (at least
+      a small floor, also outside the view), so that every valid pixel in
+      the target space has a non-zero weight
 
     Parameters
     ----------
@@ -501,7 +503,32 @@ def get_blending_weights(
 
     target_weights.data = _apply_cosine_ramp(target_weights.data)
 
+    if not _is_shrinking(shrink_distance):
+        # A view must keep a positive weight wherever it has data: where it
+        # is the only view, its weight is divided by itself. Towards the
+        # corners of a large view the ramp becomes too small for float32 and
+        # would reach 0. The floor is far below any weight that matters next
+        # to another view. With a shrink distance, zeros inside the view are
+        # intended and kept.
+        target_weights.data = np.maximum(
+            target_weights.data, np.float32(_get_min_blending_weight())
+        )
+
     return target_weights.data
+
+
+MIN_BLENDING_WEIGHT = 1e-30
+
+
+def _get_min_blending_weight():
+    """Smallest blending weight of a view (without a shrink distance)."""
+    return MIN_BLENDING_WEIGHT
+
+
+def _is_shrinking(shrink_distance):
+    if isinstance(shrink_distance, dict):
+        return any(shrink_distance.values())
+    return bool(shrink_distance)
 
 
 def _apply_cosine_ramp(x):

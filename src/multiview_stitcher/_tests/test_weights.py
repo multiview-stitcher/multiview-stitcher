@@ -188,3 +188,51 @@ def test_cosine_ramp_fp32_stability():
         _apply_cosine_ramp(np.array([1.0, 1.5], dtype=np.float32)),
         np.array([1.0, 1.0], dtype=np.float32),
     )
+
+
+def _corner_blending_weights(n, shrink_distance=0):
+    # weights of a view of n voxels per axis, at its 2 x 2 x 2 corner voxels
+    dims = ["z", "y", "x"]
+    source_bb = {
+        "origin": {dim: 0.0 for dim in dims},
+        "spacing": {dim: 1.0 for dim in dims},
+        "shape": {dim: int(n) for dim in dims},
+    }
+    target_bb = {**source_bb, "shape": {dim: 2 for dim in dims}}
+    return np.asarray(
+        weights.get_blending_weights(
+            target_bb,
+            source_bb,
+            param_utils.identity_transform(3),
+            shrink_distance=shrink_distance,
+        )
+    )
+
+
+@pytest.mark.parametrize("n", [200, 1e6, 1e8, 1e10])
+def test_blending_weights_stay_positive_for_any_view_size(n):
+    """
+    A view keeps a positive weight wherever it has data.
+
+    The weight at the corner of a view falls with the view's size and ends
+    below what float32 resolves. Where the view is the only one, a weight of
+    0 would turn its data into 0 in the fused image.
+    """
+    w = _corner_blending_weights(n)
+    assert w.dtype == np.float32
+    assert np.all(w > 0)
+    # the only view at a pixel gets all of the normalised weight
+    np.testing.assert_array_equal(weights.normalize_weights(w[None])[0], 1)
+
+
+def test_blending_weight_floor_leaves_weights_unchanged():
+    # far below the weights of a view of ordinary size
+    w = _corner_blending_weights(200)
+    assert w.min() > 1e6 * weights._get_min_blending_weight()
+
+
+def test_blending_weights_reach_zero_with_shrink_distance():
+    # zeros inside the view are intended here and kept
+    for shrink_distance in (2.0, {"z": 2.0, "y": 2.0, "x": 2.0}):
+        w = _corner_blending_weights(200, shrink_distance=shrink_distance)
+        assert w[0, 0, 0] == 0
