@@ -403,7 +403,9 @@ def get_blending_weights(
     - are not normalized
     - are not pixel perfect at the edges and need to be restricted
       to valid regions in the target space (done in fusion function)
-    - should be non-zero for all valid pixels in the target space
+    - are positive everywhere unless a shrink distance is given (at least
+      a small floor, also outside the view), so that every valid pixel in
+      the target space has a non-zero weight
 
     Parameters
     ----------
@@ -499,16 +501,48 @@ def get_blending_weights(
 
     # target_weights = target_weights * ~np.isnan(target_support)
 
-    def cosine_weights(x):
-        mask = x < 1
-        x[mask] = (np.cos((1 - x[mask]) * np.pi) + 1) / 2
-        x = np.clip(x, 0, 1)
-        # x[~mask] = 1
-        return x
+    target_weights.data = _apply_cosine_ramp(target_weights.data)
 
-    target_weights.data = cosine_weights(target_weights.data)
+    if not _is_shrinking(shrink_distance):
+        # A view must keep a positive weight wherever it has data: where it
+        # is the only view, its weight is divided by itself. Towards the
+        # corners of a large view the ramp becomes too small for float32 and
+        # would reach 0. The floor is far below any weight that matters next
+        # to another view. With a shrink distance, zeros inside the view are
+        # intended and kept.
+        target_weights.data = np.maximum(
+            target_weights.data, np.float32(_get_min_blending_weight())
+        )
 
     return target_weights.data
+
+
+MIN_BLENDING_WEIGHT = 1e-30
+
+
+def _get_min_blending_weight():
+    """Smallest blending weight of a view (without a shrink distance)."""
+    return MIN_BLENDING_WEIGHT
+
+
+def _is_shrinking(shrink_distance):
+    if isinstance(shrink_distance, dict):
+        return any(shrink_distance.values())
+    return bool(shrink_distance)
+
+
+def _apply_cosine_ramp(x):
+    """Apply the raised-cosine blending ramp to weights below 1.
+
+    Uses the half-angle identity
+    ``(cos((1 - w) * pi) + 1) / 2 == sin(w * pi / 2) ** 2``: the cos form
+    adds 1 to a value close to -1 where w is small (at the tile borders) and
+    loses most significant digits in float32 there; the sin**2 form stays at
+    float32 precision.
+    """
+    mask = x < 1
+    x[mask] = np.sin(x[mask] * (np.pi / 2)) ** 2
+    return np.clip(x, 0, 1)
 
 
 def _clamp_overlap(overlap, output_chunksize):
