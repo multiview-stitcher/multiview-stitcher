@@ -35,7 +35,7 @@ register(
 
 ## Decrease computation parallelism
 
-By default, the registration of all the pairs to be registered is run in parallel. Therefore reducing the parallelism can help. This can be done by setting `register(..., n_parallel_pairwise_regs=4)`, which in this example will limit the pairwise registrations that are run in parallel to four.
+By default, all pairs of 2D data are registered in parallel. For 3D data, as many phase correlation registrations run in parallel as fit into half of the available memory (assuming 100 bytes per voxel of the largest overlap at the registration resolution, at most one pair per CPU core); other pairwise registration functions run one pair at a time. Reducing the parallelism can help. This can be done by setting `register(..., n_parallel_pairwise_regs=4)`, which in this example will limit the pairwise registrations that are run in parallel to four.
 
 !!! note "Estimating memory requirements"
     The memory required for each pairwise registration can be estimated by considering that the overlapping image regions need to be loaded in memory (taking into consideration the binning factors), multiplied by a factor of approx. 2-4 for the registration process (depending on the registration function used).

@@ -170,7 +170,7 @@ residuals = result["groupwise_resolution"]["metrics"]["edge_residuals"]
 
 ## Memory and parallelism
 
-- Pairwise registrations run in parallel by default (via Dask). Limit concurrency with `n_parallel_pairwise_regs` to reduce peak memory.
+- Pairwise registrations run in parallel by default (via Dask): all pairs for 2D data, and for 3D data as many phase correlation pairs as fit into half of the available memory. Limit concurrency with `n_parallel_pairwise_regs` to reduce peak memory.
 - Control the Dask scheduler via a context manager — not the deprecated `scheduler=` argument:
 
 ```python
