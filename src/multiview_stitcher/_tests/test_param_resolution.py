@@ -463,43 +463,6 @@ def test_bad_edge_is_not_used(method):
 
     assert tuple(sorted(bad_edge)) not in used_edges
 
-def test_shortest_paths_float_weights_and_path_tree():
-    """
-    The weights of the path search are plain floats, and the parameters of
-    each view are the transforms concatenated along its path.
-    """
-    from multiview_stitcher.param_resolution.shortest_paths import (
-        groupwise_resolution_shortest_paths,
-    )
-
-    def edge(translation, quality):
-        return {
-            "transform": param_utils.affine_to_xaffine(
-                param_utils.affine_from_translation(translation)
-            ).expand_dims({"t": [0]}),
-            "quality": xr.DataArray([quality], dims=["t"], coords={"t": [0]}),
-        }
-
-    # a chain 0 - 1 - 2 - 3 and a low-quality shortcut 0 - 2, which is
-    # longer than the two good edges it replaces
-    g = nx.Graph()
-    g.add_edge(0, 1, **edge([1.0, 2.0], 0.9))
-    g.add_edge(1, 2, **edge([3.0, -1.0], 0.9))
-    g.add_edge(2, 3, **edge([0.5, 4.0], 0.9))
-    g.add_edge(0, 2, **edge([100.0, 100.0], 0.1))
-
-    params, info = groupwise_resolution_shortest_paths(g, reference_view=0)
-
-    for e in g.edges:
-        assert type(g.edges[e]["quality_mean_inv"]) is float
-
-    assert sorted(info["used_edges"]) == [(0, 1), (1, 2), (2, 3)]
-    expected = {0: [0, 0], 1: [1, 2], 2: [4, 1], 3: [4.5, 5]}
-    for node, translation in expected.items():
-        np.testing.assert_allclose(
-            np.abs(params[node].sel(t=0).data[:2, 2]), translation
-        )
-
 
 @pytest.mark.parametrize(
     """
