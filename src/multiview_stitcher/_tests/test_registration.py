@@ -2498,3 +2498,69 @@ def test_phase_correlation_no_mirrored_candidate():
     np.testing.assert_allclose(
         mirrored["affine_matrix"][:2, 2], [6, 9], atol=1
     )
+
+
+def test_phase_correlation_link_quality_of_chosen_candidate(monkeypatch):
+    """The link quality is computed once, for the chosen candidate."""
+    from scipy import stats
+
+    calls = []
+    link_quality_metric_func = registration.link_quality_metric_func
+
+    def counting_link_quality_metric_func(im0, im1t):
+        calls.append(im0.size)
+        return link_quality_metric_func(im0, im1t)
+
+    monkeypatch.setattr(
+        registration,
+        "link_quality_metric_func",
+        counting_link_quality_metric_func,
+    )
+
+    fixed, moving = _noisy_shifted_pair(267, 0.5)
+    result = registration.phase_correlation_registration(fixed, moving)
+    assert len(calls) == 1
+
+    # the quality is the one of the returned translation
+    moving_t = ndimage.affine_transform(
+        moving.data,
+        result["affine_matrix"],
+        order=1,
+        mode="constant",
+        cval=np.nan,
+    )
+    mask = ~np.isnan(moving_t)
+    assert calls[0] == mask.sum()
+    np.testing.assert_allclose(
+        result["quality"],
+        stats.spearmanr(fixed.data[mask], moving_t[mask]).correlation,
+        atol=1e-3,
+    )
+
+
+def test_phase_correlation_skips_candidates_without_overlap(monkeypatch):
+    """Candidates that cannot leave 10 % overlap are not resampled."""
+    translations = []
+    affine_transform = ndimage.affine_transform
+
+    def recording_affine_transform(im, matrix, *args, **kwargs):
+        translations.append(np.asarray(matrix)[:-1, -1])
+        return affine_transform(im, matrix, *args, **kwargs)
+
+    monkeypatch.setattr(
+        registration.ndimage, "affine_transform", recording_affine_transform
+    )
+
+    fixed, moving = _noisy_shifted_pair(267, 0.5)
+    result = registration.phase_correlation_registration(fixed, moving)
+    np.testing.assert_allclose(
+        result["affine_matrix"][:2, 2], [-6, -9], atol=1
+    )
+
+    # two correlation peaks with nine candidates each (the shift and its
+    # periodic aliases along each axis); only the shifts themselves leave
+    # enough overlap
+    n = fixed.shape[0]
+    assert 1 <= len(translations) < 18
+    for t in translations:
+        assert np.prod(n - np.abs(t) + 1) >= 0.1 * n**2
