@@ -59,7 +59,7 @@ with ProgressBar():
 | `pairwise_reg_func` | `phase_correlation_registration` | Registration function for each tile pair. |
 | `pairwise_reg_func_kwargs` | `None` | Extra arguments forwarded to `pairwise_reg_func`. |
 | `points_key` | `"beads"` | Name of the point set used by marker-based registration. |
-| `prefilter_markers` | `False` | Restrict markers to the overlap region of each pair before marker-based registration. |
+| `prefilter_markers` | `False` | Restrict markers to the overlap region of each pair before marker-based registration. The overlap is given by the initial transforms and can be extended with `overlap_tolerance`. |
 | `groupwise_resolution_method` | `"global_optimization"` | How pairwise results are combined into global transforms. |
 | `groupwise_resolution_kwargs` | `None` | Extra arguments for the resolution method (e.g. `{"transform": "rigid"}`). |
 | `pre_registration_pruning_method` | `"alternating_pattern"` | Which edges to register (see below). |

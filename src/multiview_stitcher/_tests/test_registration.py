@@ -3,6 +3,7 @@ import importlib.util
 import logging
 import os
 import tempfile
+import warnings
 
 import dask.array as da
 import dask.config
@@ -1415,6 +1416,252 @@ def test_marker_based_register_dummy_method():
     qualities = out["pairwise_registration"]["metrics"]["qualities"]
     assert len(qualities) == 1
     assert list(qualities.values())[0] > 0.75
+
+
+def _make_dense_overlap_msims(ndim, view_rotation=0.0, seed=0):
+    """
+    Two views sharing a thin overlap that is densely filled with points.
+
+    Points are about 2.5 units apart, are localised with an error that follows
+    the anisotropic spacing, and a quarter of them is detected in one view
+    only. Views are rotated by ``view_rotation`` relative to each other, which
+    is known initially, while a small additional rigid misalignment is not.
+
+    Returns the msims, the true points in the overlap and the misalignment,
+    i.e. the transform from the fixed to the moving view in world coordinates.
+    """
+    rng = np.random.default_rng(seed)
+    dims = ["z", "y", "x"][-ndim:]
+    spacing = np.array([1.0, 0.2, 0.2][-ndim:])
+    extent = np.array([40.0, 80.0, 60.0][-ndim:]) * (2 if ndim == 2 else 1)
+    overlap = 10.0
+    shift = np.zeros(ndim)
+    shift[-1] = extent[-1] - overlap
+
+    num_points = int(np.prod((extent + shift) / 2.5))
+    points = rng.uniform(0, extent + shift, size=(num_points, ndim))
+
+    # rotation around the center of the overlap, in the (y, x) plane
+    angle = np.deg2rad(0.5)
+    center = extent / 2
+    center[-1] = extent[-1] - overlap / 2
+    misalignment = np.eye(ndim + 1)
+    misalignment[ndim - 2 : ndim, ndim - 2 : ndim] = [
+        [np.cos(angle), -np.sin(angle)],
+        [np.sin(angle), np.cos(angle)],
+    ]
+    offset = np.array([0.8, -0.6, 0.9][-ndim:])
+    misalignment[:ndim, ndim] = (
+        center + offset - misalignment[:ndim, :ndim] @ center
+    )
+
+    rotation = np.eye(ndim + 1)
+    rotation[ndim - 2 : ndim, ndim - 2 : ndim] = [
+        [np.cos(view_rotation), -np.sin(view_rotation)],
+        [np.sin(view_rotation), np.cos(view_rotation)],
+    ]
+
+    msims = []
+    for iview in range(2):
+        world_points = points[
+            np.all(
+                (points >= iview * shift) & (points < iview * shift + extent),
+                axis=1,
+            )
+            & (rng.random(num_points) > 0.13)
+        ]
+        # transform from view to (initial) world coordinates
+        affine = np.eye(ndim + 1)
+        if iview == 1:
+            world_points = transformation.transform_pts(
+                world_points, misalignment
+            )
+            affine = rotation
+        view_points = transformation.transform_pts(
+            world_points, np.linalg.inv(affine)
+        )
+        view_points += rng.normal(scale=0.15 * spacing, size=view_points.shape)
+
+        origin = np.min(view_points, axis=0)
+        shape = np.ceil((np.max(view_points, axis=0) - origin) / spacing) + 1
+        sim = spatial_image_utils.get_sim_from_array(
+            da.zeros(tuple(shape.astype(int)), dtype=np.uint8),
+            dims=dims,
+            scale=dict(zip(dims, spacing)),
+            translation=dict(zip(dims, origin)),
+            affine=affine,
+            transform_key="stage",
+        )
+        spatial_image_utils.set_point_set(sim, view_points)
+        msims.append(msi_utils.get_msim_from_sim(sim, scale_factors=[]))
+
+    is_in_overlap = (points[:, -1] >= shift[-1]) & (points[:, -1] < extent[-1])
+    return msims, points[is_in_overlap], misalignment
+
+
+@pytest.mark.parametrize("ndim", [2, 3])
+@pytest.mark.parametrize("view_rotation", [0.0, np.deg2rad(70)])
+@pytest.mark.parametrize("transform_type", ["translation", "rigid", "affine"])
+def test_marker_based_registration_of_dense_points_in_thin_overlap(
+    ndim, view_rotation, transform_type
+):
+    msims, points, misalignment = _make_dense_overlap_msims(
+        ndim, view_rotation
+    )
+
+    def pairwise_affine(**kwargs):
+        return registration.register_pair_of_msims(
+            *[
+                msi_utils.multiscale_sel_coords(msim, {"t": 0, "c": 0})
+                for msim in msims
+            ],
+            transform_key="stage",
+            registration_binning={
+                dim: 1 for dim in msi_utils.get_spatial_dims(msims[0])
+            },
+            pairwise_reg_func=registration.registration_marker_based,
+            pairwise_reg_func_kwargs={
+                "transform_type": transform_type,
+                "ransac_max_error": 0.9,
+                **kwargs,
+            },
+        ).compute()["transform"].values
+
+    def rms_error(affine):
+        difference = transformation.transform_pts(
+            points, affine
+        ) - transformation.transform_pts(points, misalignment)
+        return np.sqrt(np.mean(np.sum(difference**2, axis=1)))
+
+    assert rms_error(np.eye(ndim + 1)) > 1
+
+    if ndim == 3:
+        # descriptors alone are too ambiguous here
+        with pytest.raises(ValueError, match="set search_radius"):
+            pairwise_affine()
+
+    affine = pairwise_affine(search_radius=3.0, icp=True)
+    # a translation cannot model the small rotation
+    assert rms_error(affine) < (0.5 if transform_type == "translation" else 0.1)
+
+
+def test_marker_based_register_with_search_radius():
+    msims, points, misalignment = _make_dense_overlap_msims(3)
+    registration.register(
+        msims,
+        transform_key="stage",
+        new_transform_key="registered",
+        reg_channel_index=0,
+        registration_binning={"z": 1, "y": 1, "x": 1},
+        pairwise_reg_func=registration.registration_marker_based,
+        pairwise_reg_func_kwargs={"search_radius": 3.0, "ransac_max_error": 1.0},
+        groupwise_resolution_kwargs={"transform": "rigid", "reference_view": 0},
+    )
+    affine = np.asarray(
+        msi_utils.get_transform_from_msim(msims[1], "registered")
+    ).squeeze()
+    corrected = transformation.transform_pts(
+        transformation.transform_pts(points, misalignment), affine
+    )
+    assert np.sqrt(np.mean(np.sum((corrected - points) ** 2, axis=1))) < 0.15
+
+
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_marker_matching_with_large_radius_equals_ungated_matching(ndim):
+    rng = np.random.default_rng(ndim)
+    fixed_points = rng.uniform(0, 50, size=(150, ndim))
+    moving_points = fixed_points[20:] + rng.normal(scale=0.3, size=(130, ndim))
+    descriptors = [
+        registration._get_marker_descriptors(points, 3, 1)
+        for points in [fixed_points, moving_points]
+    ]
+
+    ungated = registration._match_marker_descriptors(*descriptors, 2.0, 5.0)
+    gated = [
+        registration._match_marker_descriptors_within_radius(
+            fixed_points, moving_points, *descriptors, radius, 2.0, 5.0
+        )
+        for radius in [1e3, 2.0]
+    ]
+
+    assert len(ungated) > 10
+    assert set(map(tuple, gated[0])) == set(map(tuple, ungated))
+    assert len(gated[1]) > len(ungated)
+    distances = np.linalg.norm(
+        fixed_points[gated[1][:, 0]] - moving_points[gated[1][:, 1]], axis=1
+    )
+    assert np.all(distances <= 2.0)
+
+
+def test_marker_based_registration_failure_messages():
+    rng = np.random.default_rng(0)
+    points = rng.uniform(0, 50, size=(60, 3))
+    unrelated_points = rng.uniform(0, 50, size=(60, 3))
+
+    def message(fixed_points, moving_points, **kwargs):
+        with pytest.raises(ValueError) as error:
+            registration.registration_marker_based(
+                fixed_points, moving_points, **kwargs
+            )
+        return str(error.value)
+
+    # too few points
+    text = message(points[:3], points)
+    assert "3 fixed, 60 moving" in text
+    assert "detection threshold" in text
+
+    # nothing in reach
+    text = message(points, points + 200, search_radius=5.0)
+    assert "0 fixed points have moving points within search_radius=5" in text
+    assert "Increase search_radius" in text
+
+    # ambiguous descriptors
+    text = message(points, unrelated_points)
+    assert "set search_radius" in text
+    assert "lower descriptor_ratio" in text
+
+    # inconsistent candidates
+    text = message(
+        points,
+        unrelated_points,
+        descriptor_ratio=1.0,
+        ransac_max_error=0.1,
+    )
+    assert "do not agree on a transform" in text
+    assert "ransac_max_error (now 0.1)" in text
+
+    with pytest.raises(ValueError, match="search_radius must be positive"):
+        registration.registration_marker_based(points, points, search_radius=0)
+
+    with pytest.warns(UserWarning, match="Increase search_radius"):
+        result = registration.registration_marker_based(
+            points, points + 200, search_radius=5.0, fail_on_error=False
+        )
+    np.testing.assert_array_equal(result["affine_matrix"], np.eye(4))
+
+
+def test_marker_based_registration_with_too_small_search_radius():
+    # The misalignment exceeds the search radius: only wrong matches are left.
+    rng = np.random.default_rng(0)
+    points = rng.uniform(0, 100, size=(1500, 3))
+    moving_points = points + np.array([0.0, 0.0, 25.0])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError, match="do not agree on a transform"):
+            registration.registration_marker_based(
+                points, moving_points, search_radius=10, ransac_max_error=2
+            )
+
+    # RANSAC cannot tell if ransac_max_error is too permissive
+    with pytest.warns(UserWarning, match="Use a ransac_max_error below 4.64"):
+        registration.registration_marker_based(
+            points,
+            moving_points,
+            search_radius=10,
+            ransac_max_error=8,
+            fail_on_error=False,
+        )
 
 
 @pytest.mark.parametrize(
