@@ -2831,11 +2831,9 @@ E.g. using pip:
     spatial_dims = fixed_data.dims
     ndim = len(fixed_spacing)
 
+    initial_affine = np.array(initial_affine, dtype=float)
+
     changed_units = False
-    # fixed_spacing_orig = fixed_spacing.copy()
-    # moving_spacing_orig = moving_spacing.copy()
-    # fixed_origin_orig = fixed_origin.copy()
-    # moving_origin_orig = moving_origin.copy()
 
     # there's an ants problem with small spacings and mattes mutual information
     # https://github.com/ANTsX/ANTs/issues/1348
@@ -2849,29 +2847,47 @@ E.g. using pip:
         logger.info("Scaling units for ANTsPy registration.")
         changed_units = True
         unit_scale_factor = 1e3
-        for dim in spatial_dims:
-            fixed_spacing[dim] = unit_scale_factor * fixed_spacing[dim]
-            moving_spacing[dim] = unit_scale_factor * moving_spacing[dim]
-            fixed_origin[dim] = unit_scale_factor * fixed_origin[dim]
-            moving_origin[dim] = unit_scale_factor * moving_origin[dim]
+        # build new dicts, the input ones belong to the caller
+        fixed_spacing, moving_spacing, fixed_origin, moving_origin = (
+            {dim: unit_scale_factor * values[dim] for dim in spatial_dims}
+            for values in (
+                fixed_spacing,
+                moving_spacing,
+                fixed_origin,
+                moving_origin,
+            )
+        )
+        initial_affine[:ndim, ndim] *= unit_scale_factor
 
     # convert input images to ants images
+    # `ants.from_numpy` keeps the numpy axis order: origin, spacing and the
+    # transform parameters are ordered like the array axes (not reversed, as
+    # they would be for ITK images obtained from numpy arrays)
     fixed_ants = ants.from_numpy(
         fixed_data.data.astype(np.float32),
-        origin=[fixed_origin[dim] for dim in spatial_dims][::-1],
-        spacing=[fixed_spacing[dim] for dim in spatial_dims][::-1],
+        origin=[fixed_origin[dim] for dim in spatial_dims],
+        spacing=[fixed_spacing[dim] for dim in spatial_dims],
     )
     moving_ants = ants.from_numpy(
         moving_data.data.astype(np.float32),
-        origin=[moving_origin[dim] for dim in spatial_dims][::-1],
-        spacing=[moving_spacing[dim] for dim in spatial_dims][::-1],
+        origin=[moving_origin[dim] for dim in spatial_dims],
+        spacing=[moving_spacing[dim] for dim in spatial_dims],
     )
 
+    # ANTs reuses the center of the initial transform for the transforms it
+    # optimises. Center it on the fixed image, as rotations about a distant
+    # point (e.g. the origin of the stage coordinates) are poorly conditioned.
+    center = np.array(fixed_ants.origin) + np.array(
+        fixed_ants.spacing
+    ) * (np.array(fixed_ants.shape) - 1) / 2
+    init_matrix = initial_affine[:ndim, :ndim]
     init_aff = ants.ants_transform_io.create_ants_transform(
         transform_type="AffineTransform",
         dimension=ndim,
-        matrix=np.array(initial_affine)[:ndim, :ndim][::-1, ::-1],
-        offset=np.array(initial_affine)[:ndim, ndim][::-1],
+        matrix=init_matrix,
+        # ITK convention: x -> matrix @ (x - center) + center + translation
+        translation=init_matrix @ center + initial_affine[:ndim, ndim] - center,
+        center=center,
     )
 
     default_ants_registration_kwargs = {
@@ -2925,7 +2941,11 @@ E.g. using pip:
 
     # reverse engineer the affine matrix from ants output parameters
     # linearising is not enough as there seems to be a centering convention affecting the translation part
-    gv = np.array(list(np.ndindex(tuple([2] * ndim))))
+    # use the corners of the fixed image: `apply_to_point` returns float32, so
+    # extrapolating from points far from the image would amplify rounding errors
+    gv = np.array(fixed_ants.origin) + np.array(
+        list(np.ndindex(tuple([2] * ndim)))
+    ) * np.array(fixed_ants.shape) * np.array(fixed_ants.spacing)
     gv_t = np.array([result_transform.apply_to_point(pt) for pt in gv])
     simage_affine = AffineTransform()
     simage_affine.estimate(gv, gv_t)
