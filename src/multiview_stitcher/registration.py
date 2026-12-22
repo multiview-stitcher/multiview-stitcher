@@ -738,6 +738,7 @@ def _match_marker_descriptors(
     moving_descriptors,
     descriptor_ratio,
     descriptor_distance_threshold,
+    stats=None,
 ):
     fixed_vectors = np.asarray(
         [descriptor["vector"] for descriptor in fixed_descriptors], dtype=float
@@ -814,6 +815,10 @@ def _match_marker_descriptors(
         else:
             rejected_by_ratio += 1
 
+    if stats is not None:
+        stats["rejected_by_distance"] = rejected_by_distance
+        stats["rejected_by_ratio"] = rejected_by_ratio
+
     candidate_pairs = np.asarray(list(candidates_by_pair.keys()), dtype=int)
     if logger.isEnabledFor(logging.DEBUG):
         logger.debug(
@@ -839,6 +844,168 @@ def _match_marker_descriptors(
             )
 
     return candidate_pairs
+
+
+def _match_marker_descriptors_within_radius(
+    fixed_points,
+    moving_points,
+    fixed_descriptors,
+    moving_descriptors,
+    search_radius,
+    descriptor_ratio,
+    descriptor_distance_threshold,
+    stats=None,
+):
+    """
+    Same as ``_match_marker_descriptors``, but each fixed point is compared
+    only to the moving points within ``search_radius`` of its position. This
+    applies to the best as well as to the second-best match of the ratio test.
+    """
+
+    def stack_by_point(descriptors, num_points):
+        # every point has the same number of descriptors, ordered by point
+        vectors = np.asarray([d["vector"] for d in descriptors], dtype=float)
+        return vectors.reshape(num_points, -1, vectors.shape[-1])
+
+    fixed_vectors = stack_by_point(fixed_descriptors, len(fixed_points))
+    moving_vectors = stack_by_point(moving_descriptors, len(moving_points))
+    moving_tree = cKDTree(moving_points)
+
+    pairs = set()
+    num_points_in_radius = 0
+    rejected_by_distance = 0
+    rejected_by_ratio = 0
+
+    for fixed_index, fixed_point in enumerate(fixed_points):
+        neighbors = np.asarray(
+            moving_tree.query_ball_point(fixed_point, search_radius), dtype=int
+        )
+        if len(neighbors) == 0:
+            continue
+        num_points_in_radius += 1
+
+        # distance of each fixed descriptor to each moving point, i.e. to the
+        # closest one of the descriptors of that point
+        distances = np.min(
+            [
+                np.linalg.norm(
+                    moving_vectors[neighbors] - fixed_vector, axis=-1
+                )
+                for fixed_vector in fixed_vectors[fixed_index]
+            ],
+            axis=-1,
+        )
+        best = np.argmin(distances, axis=1)
+        sorted_distances = np.sort(distances, axis=1)
+        best_distances = sorted_distances[:, 0]
+        second_best_distances = (
+            sorted_distances[:, 1] if len(neighbors) > 1 else np.inf
+        )
+        passes_distance = best_distances < descriptor_distance_threshold
+        passes_ratio = best_distances * descriptor_ratio < second_best_distances
+        rejected_by_distance += int(np.sum(~passes_distance))
+        rejected_by_ratio += int(np.sum(passes_distance & ~passes_ratio))
+        pairs.update(
+            (fixed_index, int(neighbors[ibest]))
+            for ibest in best[passes_distance & passes_ratio]
+        )
+
+    logger.debug(
+        "Marker descriptor matching within radius: search_radius=%.6g, "
+        "fixed_points=%s, fixed_points_with_neighbors=%s, "
+        "unique_candidate_pairs=%s, rejected_by_distance=%s, "
+        "rejected_by_ratio=%s",
+        search_radius,
+        len(fixed_points),
+        num_points_in_radius,
+        len(pairs),
+        rejected_by_distance,
+        rejected_by_ratio,
+    )
+    if stats is not None:
+        stats["num_points_in_radius"] = num_points_in_radius
+        stats["rejected_by_distance"] = rejected_by_distance
+        stats["rejected_by_ratio"] = rejected_by_ratio
+
+    return np.asarray(sorted(pairs), dtype=int).reshape(-1, 2)
+
+
+def _describe_marker_registration_failure(
+    fixed_points,
+    moving_points,
+    search_radius,
+    descriptor_distance_threshold,
+    descriptor_ratio,
+    ransac_max_error,
+    ransac_min_inlier_ratio,
+    stats,
+):
+    """
+    Summarise a failed marker registration, and suggest which parameters to
+    change depending on the step at which the correspondences were lost.
+    """
+    spacing = _get_marker_nearest_neighbor_scale(fixed_points, moving_points)
+    summary = (
+        f"Points: {len(fixed_points)} fixed, {len(moving_points)} moving, "
+        f"median nearest-neighbor distance {spacing:.3g}. "
+    )
+
+    if "rejected_by_distance" not in stats:
+        return summary + (
+            "Too few points to match: detect more points (e.g. by lowering the "
+            "detection threshold) or lower num_neighbors or redundancy."
+        )
+
+    if search_radius is not None:
+        summary += (
+            f"{stats['num_points_in_radius']} fixed points have moving points "
+            f"within search_radius={search_radius:.3g}. "
+        )
+        if stats["num_points_in_radius"] == 0:
+            return summary + (
+                "Increase search_radius, or check that the initial transform "
+                "(transform_key) brings the views into approximate alignment."
+            )
+
+    summary += (
+        f"{stats['num_candidates']} candidate correspondences passed the "
+        f"descriptor tests; {stats['rejected_by_distance']} descriptors were "
+        f"rejected by descriptor_distance_threshold="
+        f"{descriptor_distance_threshold:.3g} and "
+        f"{stats['rejected_by_ratio']} by descriptor_ratio="
+        f"{descriptor_ratio:.3g}. "
+    )
+
+    if stats.get("reached_ransac"):
+        return summary + (
+            "The candidates do not agree on a transform: increase "
+            f"ransac_max_error (now {ransac_max_error:.3g}) if points are "
+            "localised less precisely than that, increase ransac_num_iterations, "
+            f"lower ransac_min_inlier_ratio (now {ransac_min_inlier_ratio:.3g}) "
+            "or, if the views are already approximately aligned, set "
+            f"search_radius to a {'smaller ' if search_radius else ''}value "
+            "that covers the expected misalignment."
+        )
+
+    hints = []
+    if stats["rejected_by_ratio"] >= stats["rejected_by_distance"]:
+        if search_radius is None:
+            hints.append(
+                "set search_radius if the views are already approximately aligned"
+            )
+        else:
+            hints.append(
+                "adapt search_radius to the expected misalignment (a smaller "
+                "radius leaves fewer ambiguous matches)"
+            )
+        hints.append("lower descriptor_ratio")
+    else:
+        hints.append("increase descriptor_threshold_scale")
+    hints.append(
+        "check that the same points are detected in both views, or lower "
+        "ransac_min_inlier_factor to accept fewer correspondences"
+    )
+    return summary + "To obtain more: " + "; ".join(hints) + "."
 
 
 def _fit_marker_transform(fixed_points, moving_points, transform_type):
@@ -906,6 +1073,7 @@ def _run_marker_ransac(
     ransac_min_inlier_factor,
     ransac_num_iterations,
     random_state,
+    stats=None,
 ):
     ndim = fixed_points.shape[1]
     min_model_matches = _get_marker_registration_min_matches(
@@ -929,6 +1097,9 @@ def _run_marker_ransac(
             "Not enough marker correspondences for RANSAC. "
             f"Need at least {min_inliers}, got {len(candidate_pairs)}."
         )
+
+    if stats is not None:
+        stats["reached_ransac"] = True
 
     fixed_candidates = fixed_points[candidate_pairs[:, 0]]
     moving_candidates = moving_points[candidate_pairs[:, 1]]
@@ -1206,6 +1377,7 @@ def registration_marker_based(
     icp_tolerance=1e-6,
     random_state=0,
     fail_on_error=True,
+    search_radius=None,
 ):
     """
     Marker-based registration inspired by BigStitcher RGLDM bead matching.
@@ -1213,11 +1385,18 @@ def registration_marker_based(
     The function matches local geometric descriptors computed from
     ``fixed_points`` and ``moving_points``, removes inconsistent matches with
     RANSAC, and returns a homogeneous transform from fixed to moving points.
+    By default, only the descriptors decide which points are compared, so that
+    the initial alignment does not matter. ``search_radius`` makes use of an
+    approximate initial alignment, which is needed for dense point sets with
+    many similar descriptors, e.g. blobs detected in tissue.
 
     Parameters
     ----------
     fixed_points, moving_points : array-like
         Point coordinates with shape ``(n_points, n_spatial_dims)``.
+        ``register`` passes the points of both views in the coordinate system
+        given by its ``transform_key``, i.e. with the initial transforms of
+        both views already applied.
     transform_type : {"translation", "rigid", "affine"}, optional
         Transformation model to estimate. By default "rigid".
     num_neighbors : int, optional
@@ -1253,6 +1432,17 @@ def registration_marker_based(
     fail_on_error : bool, optional
         If True, raise on failure. Otherwise warn and return identity with
         ``quality=np.nan``.
+    search_radius : float, optional
+        If given, match each fixed point only to moving points within this
+        distance of its position, in the (physical) units of the points. As
+        ``register`` passes points with the initial transforms applied, this is
+        the largest expected misalignment of the overlapping region before
+        registration, including the effect of rotations. The smaller the radius,
+        the more correspondences are found, as long as it covers the
+        misalignment. ``ransac_max_error`` should be several times smaller, as
+        otherwise wrong matches can pass as inliers (a warning is raised). When calling this function directly, transform the points
+        to a common coordinate system first. By default None, i.e. points are
+        matched independently of their positions.
 
     References
     ----------
@@ -1269,6 +1459,10 @@ def registration_marker_based(
     else:
         ndim = 2
 
+    # Filled along the way, used to describe a failure.
+    matching_stats = {}
+    is_input_valid = False
+
     try:
         logger.debug(
             "Marker registration input: fixed_shape=%s, moving_shape=%s, "
@@ -1277,7 +1471,8 @@ def registration_marker_based(
             "descriptor_threshold_scale=%.6g, ransac_max_error=%.6g, "
             "ransac_min_inlier_ratio=%.6g, ransac_min_inlier_factor=%.6g, "
             "ransac_num_iterations=%s, icp=%s, icp_max_error=%s, "
-            "icp_num_iterations=%s, icp_tolerance=%.6g, random_state=%s",
+            "icp_num_iterations=%s, icp_tolerance=%.6g, random_state=%s, "
+            "search_radius=%s",
             fixed_points.shape,
             moving_points.shape,
             transform_type,
@@ -1295,6 +1490,7 @@ def registration_marker_based(
             icp_num_iterations,
             icp_tolerance,
             random_state,
+            search_radius,
         )
         if fixed_points.ndim != 2 or moving_points.ndim != 2:
             raise ValueError("Marker point arrays must be two-dimensional.")
@@ -1324,9 +1520,30 @@ def registration_marker_based(
             raise ValueError("icp_num_iterations must be at least 1.")
         if icp_tolerance < 0:
             raise ValueError("icp_tolerance must be non-negative.")
+        if search_radius is not None and not search_radius > 0:
+            raise ValueError("search_radius must be positive.")
 
         transform_type = str(transform_type).lower()
         _get_marker_registration_min_matches(transform_type, ndim)
+
+        # Matches within the search radius are at similar positions by
+        # construction, so that some of them agree with a transform by chance:
+        # approximately the volume fraction covered by ransac_max_error.
+        if (
+            search_radius is not None
+            and (ransac_max_error / search_radius) ** ndim
+            >= ransac_min_inlier_ratio
+        ):
+            max_error = search_radius * ransac_min_inlier_ratio ** (1 / ndim)
+            warnings.warn(
+                f"ransac_max_error={ransac_max_error:.3g} is large compared to "
+                f"search_radius={search_radius:.3g}, so that RANSAC can accept "
+                "wrong matches, e.g. if the misalignment exceeds the search "
+                f"radius. Use a ransac_max_error below {max_error:.3g}, or "
+                "increase ransac_min_inlier_ratio.",
+                UserWarning,
+                stacklevel=2,
+            )
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(
                 "Marker registration point extents: fixed=(%s), moving=(%s)",
@@ -1351,18 +1568,33 @@ def registration_marker_based(
                 descriptor_distance_threshold,
             )
 
+        is_input_valid = True
         fixed_descriptors = _get_marker_descriptors(
             fixed_points, num_neighbors, redundancy, label="fixed"
         )
         moving_descriptors = _get_marker_descriptors(
             moving_points, num_neighbors, redundancy, label="moving"
         )
-        candidate_pairs = _match_marker_descriptors(
-            fixed_descriptors,
-            moving_descriptors,
-            descriptor_ratio,
-            descriptor_distance_threshold,
-        )
+        if search_radius is None:
+            candidate_pairs = _match_marker_descriptors(
+                fixed_descriptors,
+                moving_descriptors,
+                descriptor_ratio,
+                descriptor_distance_threshold,
+                stats=matching_stats,
+            )
+        else:
+            candidate_pairs = _match_marker_descriptors_within_radius(
+                fixed_points,
+                moving_points,
+                fixed_descriptors,
+                moving_descriptors,
+                search_radius,
+                descriptor_ratio,
+                descriptor_distance_threshold,
+                stats=matching_stats,
+            )
+        matching_stats["num_candidates"] = len(candidate_pairs)
         if len(candidate_pairs) == 0:
             raise ValueError("No marker correspondence candidates found.")
 
@@ -1376,6 +1608,7 @@ def registration_marker_based(
             ransac_min_inlier_factor,
             ransac_num_iterations,
             random_state,
+            stats=matching_stats,
         )
         if icp:
             affine, quality = _run_marker_icp(
@@ -1390,7 +1623,19 @@ def registration_marker_based(
             )
 
     except ValueError as exc:
-        return _fail_marker_registration(ndim, str(exc), fail_on_error)
+        message = str(exc)
+        if is_input_valid:
+            message += " " + _describe_marker_registration_failure(
+                fixed_points,
+                moving_points,
+                search_radius,
+                descriptor_distance_threshold,
+                descriptor_ratio,
+                ransac_max_error,
+                ransac_min_inlier_ratio,
+                matching_stats,
+            )
+        return _fail_marker_registration(ndim, message, fail_on_error)
 
     if logger.isEnabledFor(logging.DEBUG):
         logger.debug(

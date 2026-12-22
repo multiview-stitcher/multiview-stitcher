@@ -52,6 +52,40 @@ registration.register(
 )
 ```
 
+`detect_beads` localises points with sub-voxel precision, using the same
+iterative quadratic fit as BigStitcher (`subvoxel=True`, the default). Custom
+detection functions can support this by accepting `return_response` and returning
+`(labels, response)`.
+
+### Dense points and thin overlaps
+
+By default, points are matched by their local geometric descriptors only, so the
+initial alignment does not matter. This suits isolated beads, but is ambiguous
+for dense point sets, such as blobs detected in tissue, in particular if the
+overlaps are thin. If the views are already approximately aligned, set
+`search_radius` to match points only within this distance of the position
+predicted by `transform_key`:
+
+```python
+pairwise_reg_func_kwargs={
+    "transform_type": "rigid",
+    "search_radius": 5.0,  # largest expected misalignment, in physical units
+    "ransac_max_error": 1.0,  # well below the distance between points
+    "icp": True,  # refine using all points, not only those with matching descriptors
+},
+```
+
+- `search_radius` works for tiles and for rotated views, as points are compared
+  after applying the initial transforms. It needs to cover the misalignment
+  within the overlap, including the effect of rotations. Smaller values yield
+  more correspondences.
+- Keep `ransac_max_error` several times smaller than `search_radius`. Otherwise
+  wrong matches can pass as inliers; a warning is shown in this case.
+- `prefilter_markers=True` in `register` ignores points outside of the overlap,
+  which saves time.
+- If too few correspondences are found, the error message states at which step
+  they were lost and which parameters to change.
+
 See the [multi-view reconstruction notebook](https://github.com/multiview-stitcher/multiview-stitcher/blob/main/notebooks/multiview_reconstruction.ipynb)
 for a full example, including how to tune and check the bead detection.
 
