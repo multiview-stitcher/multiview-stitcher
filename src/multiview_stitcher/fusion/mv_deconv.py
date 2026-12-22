@@ -525,3 +525,5 @@ def _required_overlap_for_deconvolution(func_kwargs):
 
 
 multi_view_deconvolution.required_overlap = _required_overlap_for_deconvolution
+# the deconvolution runs in the library of its input arrays (NumPy or CuPy)
+multi_view_deconvolution.supports_backend_arrays = True
