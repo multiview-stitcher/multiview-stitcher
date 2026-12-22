@@ -1302,6 +1302,168 @@ def test_marker_based_registration_recovers_synthetic_transform(
     assert result["quality"] > 0.75
 
 
+def _near_rigid_marker_affine():
+    affine = param_utils.affine_from_rotation(0.7, [0.3, -0.2, 1.0])
+    affine[:3, :3] = affine[:3, :3] @ np.diag([1.03, 1.0, 0.98])
+    affine[:3, 3] = [5.0, -20.0, 12.0]
+    return affine
+
+
+def test_marker_affine_fit_exact_if_determined():
+    points = np.random.default_rng(0).uniform(0, 100, size=(20, 3))
+    # far from rigid, but the matches leave no doubt
+    expected = _near_rigid_marker_affine()
+    expected[:3, :3] = expected[:3, :3] @ np.diag([1.5, 1.0, 0.7])
+
+    affine = registration._fit_marker_transform(
+        points,
+        transformation.transform_pts(points, expected),
+        "affine",
+        affine_prior_std=0.1,
+    )
+
+    np.testing.assert_allclose(affine, expected, atol=1e-8)
+
+
+@pytest.mark.parametrize("thickness", [0.0, 0.1])
+def test_marker_affine_fit_of_nearly_coplanar_points(thickness):
+    rng = np.random.default_rng(0)
+    points = rng.uniform(-50, 50, size=(20, 3)) * [thickness / 100, 1, 1]
+    expected = _near_rigid_marker_affine()
+    matched = transformation.transform_pts(points, expected)
+    matched += rng.normal(0, 1, size=matched.shape)
+
+    affine = registration._fit_marker_transform(
+        points, matched, "affine", affine_prior_std=0.1
+    )
+
+    singular_values = np.linalg.svd(affine[:3, :3], compute_uv=False)
+    assert singular_values.min() > 0.9
+    assert singular_values.max() < 1.1
+    # also away from the plane
+    corners = np.array(list(np.ndindex(2, 2, 2))) * 100.0 - 50
+    errors = np.linalg.norm(
+        transformation.transform_pts(corners, affine)
+        - transformation.transform_pts(corners, expected),
+        axis=1,
+    )
+    assert errors.max() < 10
+
+
+@pytest.mark.parametrize("num_points", [4, 7])
+def test_marker_affine_fit_of_few_matches_is_rigid(num_points):
+    rng = np.random.default_rng(0)
+    points, matched = rng.uniform(0, 100, size=(2, num_points, 3))
+
+    affine = registration._fit_marker_transform(
+        points, matched, "affine", affine_prior_std=0.1
+    )
+
+    np.testing.assert_allclose(
+        affine[:3, :3] @ affine[:3, :3].T, np.eye(3), atol=1e-10
+    )
+
+
+def _marker_matches_with_outliers(seed, num_true=25, num_false=200):
+    """Few true matches in a thin slab, as between views at large angles."""
+    rng = np.random.default_rng(seed)
+    extent = np.array([40, 200, 800])
+    fixed = rng.uniform(-0.5, 0.5, size=(num_true + num_false, 3)) * extent
+    expected = _near_rigid_marker_affine()
+    moving = transformation.transform_pts(fixed, expected)
+    moving[:num_true] += rng.normal(0, 1, size=(num_true, 3))
+    moving[num_true:] = rng.permutation(moving[num_true:])
+    return fixed, moving, expected, extent
+
+
+@pytest.mark.parametrize("seed", range(5))
+@pytest.mark.parametrize("icp", [False, True])
+def test_marker_affine_does_not_collapse(seed, icp):
+    fixed, moving, expected, extent = _marker_matches_with_outliers(seed)
+    candidate_pairs = np.repeat(np.arange(len(fixed))[:, np.newaxis], 2, axis=1)
+
+    def register(affine_prior_std):
+        affine, quality = registration._run_marker_ransac(
+            fixed,
+            moving,
+            candidate_pairs,
+            "affine",
+            ransac_max_error=10,
+            ransac_min_inlier_ratio=0.01,
+            ransac_min_inlier_factor=1,
+            ransac_num_iterations=1000,
+            random_state=seed,
+            affine_prior_std=affine_prior_std,
+        )
+        if icp:
+            affine, quality = registration._run_marker_icp(
+                fixed,
+                moving,
+                affine,
+                quality,
+                "affine",
+                icp_max_error=10,
+                icp_num_iterations=50,
+                icp_tolerance=1e-6,
+                affine_prior_std=affine_prior_std,
+            )
+        return affine
+
+    corners = (np.array(list(np.ndindex(2, 2, 2))) - 0.5) * extent
+
+    def max_error(affine):
+        return np.linalg.norm(
+            transformation.transform_pts(corners, affine)
+            - transformation.transform_pts(corners, expected),
+            axis=1,
+        ).max()
+
+    affine = register(affine_prior_std=0.1)
+    singular_values = np.linalg.svd(affine[:3, :3], compute_uv=False)
+    assert singular_values.min() > 0.9
+    assert singular_values.max() < 1.1
+    assert max_error(affine) < 15
+
+    # Check that the matches are hard enough to break an unconstrained affine.
+    # Only for one seed: it occasionally draws a sample of true matches.
+    if seed == 0:
+        assert max_error(register(affine_prior_std=None)) > 100
+
+
+def test_marker_affine_grows_from_rigid_samples():
+    # 10% stretch: a rigid transform fits only part of the matches
+    rng = np.random.default_rng(0)
+    fixed = rng.uniform(-150, 150, size=(100, 3))
+    expected = param_utils.affine_from_rotation(0.7, [0.3, -0.2, 1.0])
+    expected[:3, :3] = expected[:3, :3] @ np.diag([1.1, 1.0, 1.0])
+    moving = transformation.transform_pts(fixed, expected)
+
+    affine, quality = registration._run_marker_ransac(
+        fixed,
+        moving,
+        np.repeat(np.arange(len(fixed))[:, np.newaxis], 2, axis=1),
+        "affine",
+        ransac_max_error=5,
+        ransac_min_inlier_ratio=0.1,
+        ransac_min_inlier_factor=3,
+        ransac_num_iterations=1000,
+        random_state=0,
+        affine_prior_std=0.1,
+    )
+
+    np.testing.assert_allclose(affine, expected, atol=1e-6)
+    assert quality == pytest.approx(1)
+
+
+@pytest.mark.parametrize("affine_prior_std", [0, -0.1, np.nan])
+def test_marker_affine_prior_std_is_validated(affine_prior_std):
+    points = _marker_test_points(3)
+    with pytest.raises(ValueError, match="affine_prior_std"):
+        registration.registration_marker_based(
+            points, points, transform_type="affine", affine_prior_std=affine_prior_std
+        )
+
+
 def test_marker_icp_refines_nearest_neighbor_transform():
     ys, xs = np.meshgrid(np.arange(5) * 10.0, np.arange(5) * 10.0, indexing="ij")
     moving_points = np.column_stack([ys.ravel(), xs.ravel()])

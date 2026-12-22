@@ -20,6 +20,11 @@ implementations, see the Extension API section.
   image intensities. Markers are matched between views using local geometric
   descriptors, followed by RANSAC and, optionally, ICP refinement (`icp=True`).
 - Supports `transform_type`: `"translation"`, `"rigid"` (default), `"affine"`.
+- Affines are kept close to rigid where the matches do not determine them (few,
+  wrong or nearly coplanar matches), so that they cannot collapse.
+  `affine_prior_std` (default 0.1) is the expected deviation of the linear part
+  from a rotation; lower it to stay closer to rigid. Use `None` to fit
+  unconstrained affines, e.g. if views differ by scales or shears well above 10%.
 - Only point coordinates are compared, so no image data is loaded.
 - Requires a point set attached to each view. `register` reads it from
   `points_key` (default `"beads"`).

@@ -45,6 +45,11 @@ logger = logging.getLogger(__name__)
 
 MultiscaleSpatialImage = xr.DataTree
 
+# Affine marker registration (see _run_marker_ransac): number of best rigid
+# samples that are refined with an affine, and maximum refits for each.
+MARKER_AFFINE_NUM_REFINED_SAMPLES = 10
+MARKER_AFFINE_MAX_REFITS = 20
+
 
 def _format_array_for_log(array, precision=4):
     return np.array2string(
@@ -1008,7 +1013,9 @@ def _describe_marker_registration_failure(
     return summary + "To obtain more: " + "; ".join(hints) + "."
 
 
-def _fit_marker_transform(fixed_points, moving_points, transform_type):
+def _fit_marker_transform(
+    fixed_points, moving_points, transform_type, affine_prior_std=None
+):
     fixed_points = np.asarray(fixed_points, dtype=float)
     moving_points = np.asarray(moving_points, dtype=float)
     ndim = fixed_points.shape[1]
@@ -1037,6 +1044,10 @@ def _fit_marker_transform(fixed_points, moving_points, transform_type):
         return np.asarray(transform_model.params, dtype=float)
 
     if transform_type == "affine":
+        if affine_prior_std is not None:
+            return _fit_marker_affine_near_rigid(
+                fixed_points, moving_points, affine_prior_std
+            )
         transform_model = _estimate_skimage_transform(
             skimage.transform.AffineTransform,
             fixed_points,
@@ -1056,11 +1067,119 @@ def _fit_marker_transform(fixed_points, moving_points, transform_type):
     )
 
 
+def _fit_marker_affine_near_rigid(
+    fixed_points, moving_points, prior_std, min_points=None
+):
+    """
+    Least squares affine with a prior that its linear part is close to a
+    rotation.
+
+    Each element of the linear part is expected to deviate from the best rigid
+    fit by about ``prior_std``. The prior is weighed against the scatter of the
+    matches (estimated from the residuals of the plain affine fit), so it
+    vanishes for matches that determine the affine well, and takes over along
+    directions in which the points hardly extend. With fewer than
+    ``min_points`` points (default ``2 * (ndim + 1)``) the rigid fit is
+    returned.
+    """
+    fixed_points = np.asarray(fixed_points, dtype=float)
+    moving_points = np.asarray(moving_points, dtype=float)
+    num_points, ndim = fixed_points.shape
+
+    rigid = _fit_marker_transform(fixed_points, moving_points, "rigid")
+
+    # With fewer points than this, a plain affine fit leaves too few degrees
+    # of freedom to estimate the scatter: it can be small by chance.
+    if min_points is None:
+        min_points = 2 * (ndim + 1)
+    if num_points < min_points:
+        return rigid
+    dof = num_points - (ndim + 1)
+
+    fixed_mean = fixed_points.mean(axis=0)
+    moving_mean = moving_points.mean(axis=0)
+    fixed_centered = fixed_points - fixed_mean
+    # what remains to be explained by the deviation from the rotation
+    target = (moving_points - moving_mean) - fixed_centered @ rigid[:ndim, :ndim].T
+
+    # ridge regression, solved along the principal axes of the points
+    u, spread, vt = np.linalg.svd(fixed_centered, full_matrices=False)
+    projected = u.T @ target
+    determined = spread > spread[0] * 1e-10
+    residuals = target - u[:, determined] @ projected[determined]
+    noise_variance = np.sum(residuals**2) / (dof * ndim)
+
+    gain = np.zeros(ndim)
+    gain[determined] = spread[determined] / (
+        spread[determined] ** 2 + noise_variance / prior_std**2
+    )
+    deviation = (vt.T @ (gain[:, np.newaxis] * projected)).T
+
+    affine = np.eye(ndim + 1)
+    affine[:ndim, :ndim] = rigid[:ndim, :ndim] + deviation
+    affine[:ndim, ndim] = moving_mean - affine[:ndim, :ndim] @ fixed_mean
+    return affine
+
+
 def _score_marker_transform(affine, fixed_points, moving_points, ransac_max_error):
     transformed_fixed_points = transformation.transform_pts(fixed_points, affine)
     residuals = np.linalg.norm(transformed_fixed_points - moving_points, axis=1)
     inlier_mask = residuals <= ransac_max_error
     return residuals, inlier_mask
+
+
+def _get_marker_model_result(affine, fixed_points, moving_points, ransac_max_error):
+    residuals, inlier_mask = _score_marker_transform(
+        affine, fixed_points, moving_points, ransac_max_error
+    )
+    num_inliers = int(np.sum(inlier_mask))
+    if num_inliers == 0:
+        mean_residual = np.inf
+        quality = 0.0
+    else:
+        mean_residual = float(np.mean(residuals[inlier_mask]))
+        quality = (num_inliers / len(fixed_points)) * max(
+            0.0, 1.0 - mean_residual / ransac_max_error
+        )
+    return {
+        "key": (quality, num_inliers, -mean_residual),
+        "inlier_mask": inlier_mask,
+        "mean_residual": mean_residual,
+        "quality": quality,
+    }
+
+
+def _refine_marker_affine(
+    result, fixed_points, moving_points, ransac_max_error, affine_prior_std
+):
+    """
+    Refit an affine to the inliers of a rigid RANSAC sample for as long as the
+    result improves: it can explain matches that a rigid transform cannot.
+
+    Only the inliers are used further. An affine is therefore tried from the
+    first few inliers on, although it would not be reliable as a final result.
+    """
+    ndim = fixed_points.shape[1]
+    for _ in range(MARKER_AFFINE_MAX_REFITS):
+        inlier_mask = result["inlier_mask"]
+        if np.sum(inlier_mask) < ndim:
+            break
+        try:
+            affine = _fit_marker_affine_near_rigid(
+                fixed_points[inlier_mask],
+                moving_points[inlier_mask],
+                affine_prior_std,
+                min_points=ndim + 2,
+            )
+        except ValueError:
+            break
+        next_result = _get_marker_model_result(
+            affine, fixed_points, moving_points, ransac_max_error
+        )
+        if next_result["key"] <= result["key"]:
+            break
+        result = next_result
+    return result
 
 
 def _run_marker_ransac(
@@ -1074,6 +1193,7 @@ def _run_marker_ransac(
     ransac_num_iterations,
     random_state,
     stats=None,
+    affine_prior_std=None,
 ):
     ndim = fixed_points.shape[1]
     min_model_matches = _get_marker_registration_min_matches(
@@ -1083,6 +1203,15 @@ def _run_marker_ransac(
         min_model_matches,
         int(np.round(min_model_matches * ransac_min_inlier_factor)),
     )
+
+    # An affine fits any ndim + 1 matches exactly, also wrong ones, and can
+    # collect inliers by collapsing the points onto a few others. Affines
+    # expected to be close to rigid are therefore searched for with rigid
+    # samples and only fitted to the inliers of the best ones.
+    refine_affine = transform_type == "affine" and affine_prior_std is not None
+    sample_transform_type = "rigid" if refine_affine else transform_type
+    if refine_affine:
+        min_model_matches = _get_marker_registration_min_matches("rigid", ndim)
 
     if len(candidate_pairs) < min_inliers:
         logger.debug(
@@ -1140,41 +1269,41 @@ def _run_marker_ransac(
         num_combinations,
     )
 
+    rigid_results = []
     for sample_indices in sample_iter:
         sample_indices = np.asarray(sample_indices, dtype=int)
         try:
             affine = _fit_marker_transform(
                 fixed_candidates[sample_indices],
                 moving_candidates[sample_indices],
-                transform_type,
+                sample_transform_type,
             )
         except ValueError:
             continue
 
-        residuals, inlier_mask = _score_marker_transform(
-            affine,
-            fixed_candidates,
-            moving_candidates,
-            ransac_max_error,
+        result = _get_marker_model_result(
+            affine, fixed_candidates, moving_candidates, ransac_max_error
         )
-        num_inliers = int(np.sum(inlier_mask))
-        if num_inliers == 0:
-            mean_residual = np.inf
-            model_quality = 0.0
-        else:
-            mean_residual = float(np.mean(residuals[inlier_mask]))
-            model_quality = (num_inliers / num_candidates) * max(
-                0.0, 1.0 - mean_residual / ransac_max_error
-            )
+        if refine_affine:
+            rigid_results.append(result)
+        elif best_result is None or result["key"] > best_result["key"]:
+            best_result = result
 
-        result_key = (model_quality, num_inliers, -mean_residual)
-        if best_result is None or result_key > best_result["key"]:
-            best_result = {
-                "key": result_key,
-                "inlier_mask": inlier_mask,
-                "mean_residual": mean_residual,
-                "quality": model_quality,
-            }
+    if refine_affine and rigid_results:
+        rigid_results.sort(key=lambda result: result["key"], reverse=True)
+        best_result = max(
+            (
+                _refine_marker_affine(
+                    result,
+                    fixed_candidates,
+                    moving_candidates,
+                    ransac_max_error,
+                    affine_prior_std,
+                )
+                for result in rigid_results[:MARKER_AFFINE_NUM_REFINED_SAMPLES]
+            ),
+            key=lambda result: result["key"],
+        )
 
     if best_result is None:
         logger.debug("Marker RANSAC failed: no non-degenerate sample produced a model.")
@@ -1213,6 +1342,7 @@ def _run_marker_ransac(
         fixed_candidates[inlier_mask],
         moving_candidates[inlier_mask],
         transform_type,
+        affine_prior_std,
     )
     residuals, inlier_mask = _score_marker_transform(
         affine,
@@ -1266,6 +1396,7 @@ def _run_marker_icp(
     icp_max_error,
     icp_num_iterations,
     icp_tolerance,
+    affine_prior_std=None,
 ):
     fixed_points = np.asarray(fixed_points, dtype=float)
     moving_points = np.asarray(moving_points, dtype=float)
@@ -1309,6 +1440,7 @@ def _run_marker_icp(
                 fixed_points[inlier_mask],
                 moving_points[nearest_indices[inlier_mask]],
                 transform_type,
+                affine_prior_std,
             )
         except ValueError as exc:
             logger.debug(
@@ -1378,6 +1510,7 @@ def registration_marker_based(
     random_state=0,
     fail_on_error=True,
     search_radius=None,
+    affine_prior_std=0.1,
 ):
     """
     Marker-based registration inspired by BigStitcher RGLDM bead matching.
@@ -1443,6 +1576,17 @@ def registration_marker_based(
         otherwise wrong matches can pass as inliers (a warning is raised). When calling this function directly, transform the points
         to a common coordinate system first. By default None, i.e. points are
         matched independently of their positions.
+    affine_prior_std : float or None, optional
+        Only used for ``transform_type="affine"``. Expected deviation of the
+        affine's linear part from a rotation (standard deviation of its
+        elements), by default 0.1, i.e. scales and shears of around 10%.
+        Keeps the affine from collapsing if the matches are few, wrong or
+        nearly coplanar: RANSAC searches with rigid samples, and the affine
+        fitted to the inliers is pulled towards the rigid fit where the
+        matches do not determine it (or replaced by it, for fewer than
+        ``2 * (n_spatial_dims + 1)`` inliers). Well-determined affines are
+        practically unaffected. None fits unconstrained affines throughout,
+        e.g. for views that differ by scales or shears well above 10%.
 
     References
     ----------
@@ -1522,6 +1666,8 @@ def registration_marker_based(
             raise ValueError("icp_tolerance must be non-negative.")
         if search_radius is not None and not search_radius > 0:
             raise ValueError("search_radius must be positive.")
+        if affine_prior_std is not None and not affine_prior_std > 0:
+            raise ValueError("affine_prior_std must be positive or None.")
 
         transform_type = str(transform_type).lower()
         _get_marker_registration_min_matches(transform_type, ndim)
@@ -1609,6 +1755,7 @@ def registration_marker_based(
             ransac_num_iterations,
             random_state,
             stats=matching_stats,
+            affine_prior_std=affine_prior_std,
         )
         if icp:
             affine, quality = _run_marker_icp(
@@ -1620,6 +1767,7 @@ def registration_marker_based(
                 icp_max_error,
                 icp_num_iterations,
                 icp_tolerance,
+                affine_prior_std,
             )
 
     except ValueError as exc:
