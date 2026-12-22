@@ -739,3 +739,53 @@ def test_reference_view_collection_fixes_every_component(method):
         assert np.allclose(
             np.abs(moved[:2, 2]), np.abs(shifts[k]), atol=1e-6
         ), (method, k, moved)
+
+
+def test_global_optimization_reference_with_noncontiguous_labels():
+    """
+    The resolved parameter of the reference view must stay identity also
+    when node labels are not 0..N-1 in insertion order (they are remapped
+    internally, and the reference must be pinned in the remapped space).
+    """
+    np.random.seed(0)
+    msims = _make_sample_msims(tiles_x=3, tiles_y=3)
+    g_reg = mv_graph.build_view_adjacency_graph_from_msims(
+        msims, transform_key=METADATA_TRANSFORM_KEY
+    )
+
+    bbox = xr.DataArray(
+        np.array([[0.0, 0.0], [1.0, 1.0]]),
+        dims=["point_index", "dim"],
+    )
+    for e in g_reg.edges:
+        g_reg.edges[e]["transform"] = param_utils.affine_to_xaffine(
+            param_utils.random_affine(
+                ndim=2,
+                translation_scale=5,
+                rotation_scale=0.01,
+                scale_scale=0.02,
+            )
+        )
+        g_reg.edges[e]["quality"] = 1.0
+        g_reg.edges[e]["overlap"] = 1.0
+        g_reg.edges[e]["bbox"] = bbox
+
+    # shift all labels by one, so that each label is a valid index that
+    # points at a different node
+    offset = 1
+    g_shifted = nx.relabel_nodes(
+        g_reg, {n: n + offset for n in g_reg.nodes}, copy=True
+    )
+    reference_view = offset  # the original node 0
+
+    params, _ = param_resolution.groupwise_resolution(
+        g_shifted,
+        method="global_optimization",
+        reference_view=reference_view,
+    )
+
+    np.testing.assert_allclose(
+        np.asarray(params[reference_view]).squeeze(),
+        np.eye(3),
+        atol=1e-6,
+    )

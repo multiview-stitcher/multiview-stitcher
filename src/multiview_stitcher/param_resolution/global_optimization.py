@@ -7,7 +7,7 @@ import pandas as pd
 from skimage.transform import EuclideanTransform, SimilarityTransform
 
 from multiview_stitcher import mv_graph, param_utils, transformation
-from multiview_stitcher.transforms import AffineTransform, TranslationTransform
+from multiview_stitcher.transforms import AffineTransform
 from .utils import get_beads_graph_from_reg_graph, get_graph_ndim
 
 logger = logging.getLogger(__name__)
@@ -208,8 +208,8 @@ def optimize_bead_subgraph(
         Convergence criterion for outer loop: absolute value of max edge residual below which loop stops.
     Returns
     -------
-    nx.Graph
-        Optimized virtual bead graph
+    tuple
+        (params, df, g_beads_subgraph)
     """
 
     g_beads_subgraph = copy.deepcopy(g_beads_subgraph)
@@ -242,8 +242,12 @@ def optimize_bead_subgraph(
         - 1
     )
 
-    if transform.lower() == "translation":
-        transform_generator = TranslationTransform(dimensionality=ndim)
+    is_translation = transform.lower() == "translation"
+
+    if is_translation:
+        # the translation estimate (mean displacement) is inlined in
+        # the inner loop, avoiding transform object overhead per node
+        transform_generator = None
     elif transform.lower() == "rigid":
         transform_generator = EuclideanTransform(dimensionality=ndim)
     elif transform.lower() == "similarity":
@@ -271,11 +275,12 @@ def optimize_bead_subgraph(
     max_residuals = []
 
     total_iterations = 0
+
+    if is_translation:
+        _update_mat = np.eye(ndim + 1)
+
     # first loop: iterate until max / mean residual ratio is below threshold
     while True:
-        # second loop: optimise transformations of each node
-        iter_all_residuals = []
-
         edges = list(g_beads_subgraph.edges)
 
         if not len(edges):
@@ -285,10 +290,7 @@ def optimize_bead_subgraph(
 
         node_beads = [
             np.concatenate(
-                [
-                    g_beads_subgraph.edges[e]["beads"][n]
-                    for ie, e in enumerate(node_edges[n])
-                ],
+                [g_beads_subgraph.edges[e]["beads"][n] for e in node_edges[n]],
                 axis=0,
             )
             for n in all_nodes
@@ -300,23 +302,18 @@ def optimize_bead_subgraph(
         ]
 
         adj_nodes = [
-            [
-                n
-                for ie, e in enumerate(node_edges[curr_node])
-                for n in e
-                if n != curr_node
-            ]
-            for curr_node in all_nodes
+            [n for e in node_edges[cn] for n in e if n != cn]
+            for cn in all_nodes
         ]
 
         adj_beads = [
             [
                 g_beads_subgraph.edges[e]["beads"][n]
-                for ie, e in enumerate(node_edges[curr_node])
+                for e in node_edges[cn]
                 for n in e
-                if n != curr_node
+                if n != cn
             ]
-            for curr_node in all_nodes
+            for cn in all_nodes
         ]
 
         adj_beads = [
@@ -327,95 +324,127 @@ def optimize_bead_subgraph(
             for ab in adj_beads
         ]
 
+        edge_node1_idx = np.array([e[0] for e in edges], dtype=np.int64)
+        edge_node2_idx = np.array([e[1] for e in edges], dtype=np.int64)
+
+        _b1_list, _b2_list = [], []
+        for e in edges:
+            b1 = g_beads_subgraph.edges[e]["beads"][e[0]]
+            b2 = g_beads_subgraph.edges[e]["beads"][e[1]]
+            _b1_list.append(
+                np.concatenate([b1, np.ones((len(b1), 1))], axis=1)
+            )
+            _b2_list.append(
+                np.concatenate([b2, np.ones((len(b2), 1))], axis=1)
+            )
+
+        # stacking into one (n_edges, n_beads, ndim + 1) array requires a
+        # uniform bead count per edge (currently always true: virtual beads
+        # are overlap bbox vertices); otherwise fall back to per-edge arrays
+        uniform_beads = len({len(b) for b in _b1_list}) == 1
+        if uniform_beads:
+            edge_b1_h = np.array(_b1_list)
+            edge_b2_h = np.array(_b2_list)
+
+        prev_residuals_flat = None
+
+        # second loop: optimise transformations of each node
         for iteration in range(max_iter):
-            for _icn, curr_node in enumerate(sorted_nodes):
+            for curr_node in sorted_nodes:
                 if not len(node_edges[curr_node]):
                     continue
 
-                node_pts = np.dot(
-                    new_affines[curr_node], node_beads[curr_node].T
+                node_pts = (
+                    new_affines[curr_node] @ node_beads[curr_node].T
                 ).T[:, :-1]
 
                 adj_pts = np.concatenate(
                     [
-                        np.dot(new_affines[an], adj_beads[curr_node][ian].T).T
+                        (new_affines[an] @ adj_beads[curr_node][ian].T).T
                         for ian, an in enumerate(adj_nodes[curr_node])
                     ],
                     axis=0,
                 )[:, :-1]
 
                 if curr_node != ref_node:
-                    transform_generator.estimate(node_pts, adj_pts)
-                    transform_generator.residuals(node_pts, adj_pts)
-
-                    new_affines[curr_node] = np.matmul(
-                        transform_generator.params,
-                        new_affines[curr_node],
-                    )
+                    if is_translation:
+                        # the mean, as np.mean computes it, without its
+                        # per-call overhead
+                        translation = np.add.reduce(
+                            adj_pts - node_pts, axis=0
+                        ) / len(node_pts)
+                        _update_mat[:ndim, ndim] = translation
+                        new_affines[curr_node] = (
+                            _update_mat @ new_affines[curr_node]
+                        )
+                    else:
+                        transform_generator.estimate(node_pts, adj_pts)
+                        new_affines[curr_node] = (
+                            transform_generator.params
+                            @ new_affines[curr_node]
+                        )
 
                 total_iterations += 1
 
-            # calculate edge residuals
-            edge_residuals = {}
-            for e in g_beads_subgraph.edges:
-                node1, node2 = e
-                node1_pts = transformation.transform_pts(
-                    g_beads_subgraph.edges[e]["beads"][node1],
-                    new_affines[node1],
-                )
-                node2_pts = transformation.transform_pts(
-                    g_beads_subgraph.edges[e]["beads"][node2],
-                    new_affines[node2],
-                )
-                edge_residuals[e] = np.linalg.norm(
-                    node1_pts - node2_pts, axis=1
-                )
+            # calculate edge residuals, batched over all edges
+            if uniform_beads:
+                pts1 = np.einsum(
+                    "eij,ebj->ebi", new_affines[edge_node1_idx], edge_b1_h
+                )[:, :, :-1]
+                pts2 = np.einsum(
+                    "eij,ebj->ebi", new_affines[edge_node2_idx], edge_b2_h
+                )[:, :, :-1]
+                residuals = np.linalg.norm(pts1 - pts2, axis=2)
+                per_edge_residuals = list(residuals)
+                # the same values as the per-edge calls below
+                per_edge_mean_residuals = np.mean(residuals, axis=1)
+                max_residual = np.max(residuals)
+            else:
+                per_edge_residuals = [
+                    np.linalg.norm(
+                        (new_affines[i1] @ b1.T).T[:, :-1]
+                        - (new_affines[i2] @ b2.T).T[:, :-1],
+                        axis=1,
+                    )
+                    for i1, i2, b1, b2 in zip(
+                        edge_node1_idx, edge_node2_idx, _b1_list, _b2_list
+                    )
+                ]
 
-            mean_residuals.append(
-                np.mean(
-                    [
-                        np.mean(edge_residuals[e])
-                        for e in g_beads_subgraph.edges
-                    ]
-                )
-            )
+                per_edge_mean_residuals = [
+                    np.mean(r) for r in per_edge_residuals
+                ]
+                max_residual = np.max([np.max(r) for r in per_edge_residuals])
 
-            max_residuals.append(
-                np.max(
-                    [np.max(edge_residuals[e]) for e in g_beads_subgraph.edges]
-                )
-            )
+            mean_residuals.append(np.mean(list(per_edge_mean_residuals)))
+            max_residuals.append(max_residual)
 
-            iter_all_residuals.append(edge_residuals)
+            edge_residuals = dict(zip(edges, per_edge_residuals))
 
             logger.debug(
-                "Glob opt iter %s, node %s, mean residual %s, max residual %s",
+                "Glob opt iter %s, mean residual %s, max residual %s",
                 iteration,
-                curr_node,
                 mean_residuals[-1],
                 max_residuals[-1],
             )
 
+            curr_residuals_flat = np.concatenate(per_edge_residuals)
+
             # check for convergence
             if iteration > 5:
-                max_rel_change = np.max(
-                    [
-                        np.abs(
-                            (
-                                iter_all_residuals[-1][e]
-                                - iter_all_residuals[-2][e]
-                            )
-                            / max_residuals[-1]
-                            if max_residuals[-1] > 0
-                            else 0
-                        )
-                        for e in g_beads_subgraph.edges
-                    ]
-                )
+                if max_residuals[-1] > 0:
+                    max_rel_change = np.max(
+                        np.abs(curr_residuals_flat - prev_residuals_flat)
+                        / max_residuals[-1]
+                    )
+                else:
+                    max_rel_change = 0.0
 
                 # check if max relative change is below rel_tol
                 if max_rel_change < rel_tol:
                     break
+
+            prev_residuals_flat = curr_residuals_flat
 
         # keep parameters after one iteration if there are
         # less than two edges
@@ -446,7 +475,11 @@ def optimize_bead_subgraph(
             while True:
                 edge_to_remove = edges[residual_order[candidate_ind]]
                 nodes = list(edge_to_remove)
-                tmp_subgraph = copy.deepcopy(g_beads_subgraph)
+                # only the connectivity is needed here: a graph with the
+                # same nodes and edges, without their data
+                tmp_subgraph = nx.Graph()
+                tmp_subgraph.add_nodes_from(g_beads_subgraph.nodes)
+                tmp_subgraph.add_edges_from(g_beads_subgraph.edges)
                 tmp_subgraph.remove_edge(*edge_to_remove)
                 ccs = list(nx.connected_components(tmp_subgraph))
                 cc_ind_node1 = [
@@ -489,7 +522,6 @@ def optimize_bead_subgraph(
             g_beads_subgraph.nodes[n]["affine"] = new_affines[n]
 
         # assign residuals to edges
-        # for n, edge_residual in iter_all_residuals[-1].items():
         for e, residual in edge_residuals.items():
             g_beads_subgraph.edges[e]["residual"] = np.mean(residual)
 
