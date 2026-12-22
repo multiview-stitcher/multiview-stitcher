@@ -1339,9 +1339,18 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#global-paramater-resolution" class="md-nav__link">
+  <a href="#global-parameter-resolution" class="md-nav__link">
     <span class="md-ellipsis">
-      Global paramater resolution
+      Global parameter resolution
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#further-registration-features" class="md-nav__link">
+    <span class="md-ellipsis">
+      Further registration features
     </span>
   </a>
   
@@ -1421,6 +1430,15 @@
   
     <nav class="md-nav" aria-label="Visualization">
       <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#neuroglancer" class="md-nav__link">
+    <span class="md-ellipsis">
+      Neuroglancer
+    </span>
+  </a>
+  
+</li>
         
           <li class="md-nav__item">
   <a href="#napari" class="md-nav__link">
@@ -1682,9 +1700,18 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#global-paramater-resolution" class="md-nav__link">
+  <a href="#global-parameter-resolution" class="md-nav__link">
     <span class="md-ellipsis">
-      Global paramater resolution
+      Global parameter resolution
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#further-registration-features" class="md-nav__link">
+    <span class="md-ellipsis">
+      Further registration features
     </span>
   </a>
   
@@ -1766,6 +1793,15 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#neuroglancer" class="md-nav__link">
+    <span class="md-ellipsis">
+      Neuroglancer
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#napari" class="md-nav__link">
     <span class="md-ellipsis">
       Napari
@@ -1819,15 +1855,21 @@
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Phase correlation</li>
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> ANTsPy</li>
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> ITKElastix (<code>itk-elastix</code>, or <code>itkwasm-elastix</code> in the browser)</li>
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Bead alignment</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Bead alignment</li>
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Phase correlation for rotation + translation</li>
 </ul>
-<h3 id="global-paramater-resolution">Global paramater resolution</h3>
+<h3 id="global-parameter-resolution">Global parameter resolution</h3>
 <ul class="task-list">
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Graph construction</li>
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Automatic determination of reference view</li>
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Parameter concatenation along graph connectivity paths</li>
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Global optimization of registration parameters from (potentially overdetermined) pairwise transforms</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Fast linear resolution for translation and rigid transforms (experimental)</li>
+</ul>
+<h3 id="further-registration-features">Further registration features</h3>
+<ul class="task-list">
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Stabilization of timelapses</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Image similarity metrics for comparing registration results</li>
 </ul>
 <h2 id="transformations">Transformations</h2>
 <ul class="task-list">
@@ -1845,7 +1887,9 @@
 <h3 id="supported-fusion-methods">Supported fusion methods:</h3>
 <ul class="task-list">
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Weighted average</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Simple average</li>
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Maximum intensity projection</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> First view (no blending)</li>
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Multi-view deconvolution</li>
 </ul>
 <h3 id="supported-weights">Supported weights:</h3>
@@ -1856,14 +1900,20 @@
 <h2 id="supported-data-formats">Supported data formats</h2>
 <ul class="task-list">
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> OME-Zarr</li>
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Zarr based intermediate file format for reading and writing, compatible with parallel dask workflows: <a href="https://github.com/spatial-image/multiscale-spatial-image">multiscale-spatial-image</a></li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Zarr based intermediate file format for reading and writing multiscale images including their affine transforms (serialized <code>xarray.DataTree</code>), compatible with parallel dask workflows</li>
 <li>CZI input</li>
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Multi-positioning</li>
-<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled/><span class="task-list-indicator"></span></label> Light-sheet</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Light-sheet (multi-view)</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Imaris input</li>
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> TIF input</li>
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> TIF writing</li>
 </ul>
 <h2 id="visualization">Visualization</h2>
+<h3 id="neuroglancer">Neuroglancer</h3>
+<p>See <a href="../neuroglancer/">Neuroglancer</a>.</p>
+<ul class="task-list">
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Web-based visualization of images together with their affine transforms, no installation required</li>
+</ul>
 <h3 id="napari">Napari</h3>
 <p>See <a href="https://github.com/multiview-stitcher/napari-stitcher">napari-stitcher</a>.</p>
 <ul class="task-list">
@@ -1877,6 +1927,7 @@
 <ul class="task-list">
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> As a library to build custom reconstruction workflows</li>
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Napari plugin</li>
+<li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> <a href="../stitching_in_the_browser/">Browser app</a>, no installation required</li>
 <li class="task-list-item"><label class="task-list-control"><input type="checkbox" disabled checked/><span class="task-list-indicator"></span></label> Convenience function for processing on HPC</li>
 </ul>
 

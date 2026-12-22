@@ -922,7 +922,7 @@
 <tr>
 <td><code>output_zarr_url</code></td>
 <td><code>None</code></td>
-<td>If set, fuse directly to a Zarr store and return a store-backed <code>SpatialImage</code> (recommended for large datasets)</td>
+<td>If set, fuse directly to a Zarr store and return a store-backed image of the same kind as the inputs (recommended for large datasets)</td>
 </tr>
 <tr>
 <td><code>zarr_options</code></td>
@@ -954,13 +954,15 @@ call.</p>
   resolution levels follow the input pyramids, and each output level is fused
   from the coarsest input level that is still fine enough for that output
   spacing (see <code>output_scale_factors</code> below).</li>
-<li>If <code>output_zarr_url</code> is set, fusion streams one output image to disk and
-    returns a store-backed <code>SpatialImage</code>. For <code>msim</code> inputs, the input level is
-    selected from the requested output spacing, and the returned object remains
-    a <code>MultiscaleSpatialImage</code>: when writing OME-Zarr
-    (<code>zarr_options={"ome_zarr": True}</code>), it is the written multiscale image;
-    otherwise it is a single-scale multiscale wrapper around the written Zarr-backed
-    output image.</li>
+<li>If <code>output_zarr_url</code> is set, fusion streams the output image to disk and
+  returns an object backed by the written store:<ul>
+<li>For <code>sim</code> inputs, a <code>SpatialImage</code>.</li>
+<li>For <code>msim</code> inputs, a <code>MultiscaleSpatialImage</code>. It contains all written
+  resolution levels when writing OME-Zarr
+  (<code>zarr_options={"ome_zarr": True}</code>), and a single level otherwise. The
+  input level is selected from the requested output spacing.</li>
+</ul>
+</li>
 </ul>
 <p>Use <code>msi_utils.get_sim_from_msim(msim, scale="scale0")</code> only when you
 explicitly want to force fusion from one resolution level.</p>

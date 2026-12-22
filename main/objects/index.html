@@ -1604,75 +1604,68 @@
 
 <h1 id="objects">Objects</h1>
 <h2 id="image">Image</h2>
-<p><em>Modified</em> instances of <code>multiscaleimage.MultiscaleImage</code>.</p>
-<p>Modification: Each scale has at least one <em>named</em> <a href="#affine-transformation-parameters">affine transform parameter</a> attached to it as further data variables next to <code>scale&lt;scale&gt;/image</code>.</p>
-<p>While instances of <a href="https://github.com/spatial-image/multiscale-spatial-image"><code>multiscale-spatial-image</code></a> can be serialized to and from NGFF, modified instances of <code>multiscaleimage.MultiscaleImage</code> as used by <code>multiview-stitcher</code> cannot (yet) be serialized to and from NGFF (see <a href="https://github.com/ome/ngff/issues/94">here</a>), as the support for affine transforms is missing.</p>
+<p>Images are represented by <code>MultiscaleSpatialImage</code> (msim) objects: <a href="https://docs.xarray.dev/en/stable/generated/xarray.DataTree.html"><code>xarray.DataTree</code></a>s containing one node per resolution level (<code>scale0</code>, <code>scale1</code>, ...). Each scale contains</p>
+<ul>
+<li>the pixel data as a data variable named <code>image</code></li>
+<li>at least one <em>named</em> <a href="#affine-transformation-parameters">affine transform parameter</a> as a further data variable. Its name is the <code>transform_key</code>.</li>
+</ul>
+<p>A single resolution level is represented by a <code>SpatialImage</code> (sim), an <a href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html"><code>xarray.DataArray</code></a> with the transforms attached under <code>sim.attrs["transforms"]</code>. See <a href="../data_loading_overview/">Defining input data</a> for how to create and convert between the two.</p>
+<p>Affine transforms are not stored when writing images to OME-Zarr, as they are not supported by versions 0.4 and 0.5 of the format (see <a href="https://github.com/ome/ngff/issues/94">here</a>).</p>
 <p>Example string representation:</p>
 <p><code>print(msims[0])</code>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>DataTree(&#39;None&#39;, parent=None)
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>│   Dimensions:  ()
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>│   Data variables:
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>│       *empty*
-</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>│   Attributes:
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>│       multiscaleSpatialImageVersion:  1
-</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>│       multiscales:                    [{&#39;@type&#39;: &#39;ngff:Image&#39;, &#39;axes&#39;: [{&#39;name&#39;...
-</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>├── DataTree(&#39;scale0&#39;)
-</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>│       Dimensions:          (t: 1, x_in: 4, x_out: 4, c: 1, z: 179, y: 1040, x: 1392)
-</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>│       Coordinates:
-</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>│         * c                (c) int64 0
-</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>│         * t                (t) int64 0
-</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>│         * x                (x) float64 0.0 0.645 1.29 1.935 ... 895.9 896.6 897.2
-</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>│         * y                (y) float64 0.0 0.645 1.29 1.935 ... 668.9 669.5 670.2
-</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>│         * z                (z) float64 0.0 2.58 5.16 7.74 ... 451.5 454.1 456.7 459.2
-</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>│       Dimensions without coordinates: x_in, x_out
-</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>│       Data variables:
-</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>│           affine_metadata  (t, x_in, x_out) float64 1.0 0.0 0.0 0.0 ... 0.0 0.0 1.0
-</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>│           image            (t, c, z, y, x) uint16 dask.array&lt;chunksize=(1, 1, 179, 256, 256), meta=np.ndarray&gt;
-</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>├── DataTree(&#39;scale1&#39;)
-</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>│       Dimensions:          (t: 1, x_in: 4, x_out: 4, c: 1, z: 179, y: 520, x: 696)
-</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a>│       Coordinates:
-</span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a>│         * c                (c) int64 0
-</span><span id="__span-0-24"><a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a>│         * t                (t) int64 0
-</span><span id="__span-0-25"><a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a>│         * x                (x) float64 0.3225 1.613 2.902 4.193 ... 894.3 895.6 896.9
-</span><span id="__span-0-26"><a id="__codelineno-0-26" name="__codelineno-0-26" href="#__codelineno-0-26"></a>│         * y                (y) float64 0.3225 1.613 2.902 4.193 ... 667.3 668.5 669.8
-</span><span id="__span-0-27"><a id="__codelineno-0-27" name="__codelineno-0-27" href="#__codelineno-0-27"></a>│         * z                (z) float64 0.0 2.58 5.16 7.74 ... 451.5 454.1 456.7 459.2
-</span><span id="__span-0-28"><a id="__codelineno-0-28" name="__codelineno-0-28" href="#__codelineno-0-28"></a>│       Dimensions without coordinates: x_in, x_out
-</span><span id="__span-0-29"><a id="__codelineno-0-29" name="__codelineno-0-29" href="#__codelineno-0-29"></a>│       Data variables:
-</span><span id="__span-0-30"><a id="__codelineno-0-30" name="__codelineno-0-30" href="#__codelineno-0-30"></a>│           affine_metadata  (t, x_in, x_out) float64 1.0 0.0 0.0 0.0 ... 0.0 0.0 1.0
-</span><span id="__span-0-31"><a id="__codelineno-0-31" name="__codelineno-0-31" href="#__codelineno-0-31"></a>│           image            (t, c, z, y, x) uint16 dask.array&lt;chunksize=(1, 1, 179, 256, 256), meta=np.ndarray&gt;
-</span><span id="__span-0-32"><a id="__codelineno-0-32" name="__codelineno-0-32" href="#__codelineno-0-32"></a>└── DataTree(&#39;scale2&#39;)
-</span><span id="__span-0-33"><a id="__codelineno-0-33" name="__codelineno-0-33" href="#__codelineno-0-33"></a>        Dimensions:          (t: 1, x_in: 4, x_out: 4, c: 1, z: 179, y: 260, x: 348)
-</span><span id="__span-0-34"><a id="__codelineno-0-34" name="__codelineno-0-34" href="#__codelineno-0-34"></a>        Coordinates:
-</span><span id="__span-0-35"><a id="__codelineno-0-35" name="__codelineno-0-35" href="#__codelineno-0-35"></a>          * c                (c) int64 0
-</span><span id="__span-0-36"><a id="__codelineno-0-36" name="__codelineno-0-36" href="#__codelineno-0-36"></a>          * t                (t) int64 0
-</span><span id="__span-0-37"><a id="__codelineno-0-37" name="__codelineno-0-37" href="#__codelineno-0-37"></a>          * x                (x) float64 0.9675 3.548 6.128 8.707 ... 891.1 893.6 896.2
-</span><span id="__span-0-38"><a id="__codelineno-0-38" name="__codelineno-0-38" href="#__codelineno-0-38"></a>          * y                (y) float64 0.9675 3.548 6.128 8.707 ... 664.0 666.6 669.2
-</span><span id="__span-0-39"><a id="__codelineno-0-39" name="__codelineno-0-39" href="#__codelineno-0-39"></a>          * z                (z) float64 0.0 2.58 5.16 7.74 ... 451.5 454.1 456.7 459.2
-</span><span id="__span-0-40"><a id="__codelineno-0-40" name="__codelineno-0-40" href="#__codelineno-0-40"></a>        Dimensions without coordinates: x_in, x_out
-</span><span id="__span-0-41"><a id="__codelineno-0-41" name="__codelineno-0-41" href="#__codelineno-0-41"></a>        Data variables:
-</span><span id="__span-0-42"><a id="__codelineno-0-42" name="__codelineno-0-42" href="#__codelineno-0-42"></a>            affine_metadata  (t, x_in, x_out) float64 1.0 0.0 0.0 0.0 ... 0.0 0.0 1.0
-</span><span id="__span-0-43"><a id="__codelineno-0-43" name="__codelineno-0-43" href="#__codelineno-0-43"></a>            image            (t, c, z, y, x) uint16 dask.array&lt;chunksize=(1, 1, 179, 256, 256), meta=np.ndarray&gt;
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>&lt;xarray.DataTree&gt;
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>Group: /
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>├── Group: /scale0
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>│       Dimensions:          (t: 1, c: 1, z: 50, y: 512, x: 512, x_in: 4, x_out: 4)
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>│       Coordinates:
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>│         * t                (t) int64 8B 0
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>│         * c                (c) int64 8B 0
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>│         * z                (z) float64 400B 0.0 2.0 4.0 6.0 ... 92.0 94.0 96.0 98.0
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>│         * y                (y) float64 4kB 0.0 0.5 1.0 1.5 ... 254.0 254.5 255.0 255.5
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>│         * x                (x) float64 4kB 0.0 0.5 1.0 1.5 ... 254.0 254.5 255.0 255.5
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>│         * x_in             (x_in) &lt;U1 16B &#39;z&#39; &#39;y&#39; &#39;x&#39; &#39;1&#39;
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>│         * x_out            (x_out) &lt;U1 16B &#39;z&#39; &#39;y&#39; &#39;x&#39; &#39;1&#39;
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>│       Data variables:
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>│           image            (t, c, z, y, x) uint16 26MB dask.array&lt;chunksize=(1, 1, 50, 256, 256), meta=np.ndarray&gt;
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>│           affine_metadata  (x_in, x_out) float64 128B 1.0 0.0 0.0 0.0 ... 0.0 0.0 1.0
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>└── Group: /scale1
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>        Dimensions:          (t: 1, c: 1, z: 25, y: 256, x: 256, x_in: 4, x_out: 4)
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>        Coordinates:
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>          * t                (t) int64 8B 0
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>          * c                (c) int64 8B 0
+</span><span id="__span-0-21"><a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>          * z                (z) float64 200B 1.0 5.0 9.0 13.0 ... 85.0 89.0 93.0 97.0
+</span><span id="__span-0-22"><a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a>          * y                (y) float64 2kB 0.25 1.25 2.25 3.25 ... 253.2 254.2 255.2
+</span><span id="__span-0-23"><a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a>          * x                (x) float64 2kB 0.25 1.25 2.25 3.25 ... 253.2 254.2 255.2
+</span><span id="__span-0-24"><a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a>          * x_in             (x_in) &lt;U1 16B &#39;z&#39; &#39;y&#39; &#39;x&#39; &#39;1&#39;
+</span><span id="__span-0-25"><a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a>          * x_out            (x_out) &lt;U1 16B &#39;z&#39; &#39;y&#39; &#39;x&#39; &#39;1&#39;
+</span><span id="__span-0-26"><a id="__codelineno-0-26" name="__codelineno-0-26" href="#__codelineno-0-26"></a>        Data variables:
+</span><span id="__span-0-27"><a id="__codelineno-0-27" name="__codelineno-0-27" href="#__codelineno-0-27"></a>            image            (t, c, z, y, x) uint16 3MB dask.array&lt;chunksize=(1, 1, 25, 256, 256), meta=np.ndarray&gt;
+</span><span id="__span-0-28"><a id="__codelineno-0-28" name="__codelineno-0-28" href="#__codelineno-0-28"></a>            affine_metadata  (x_in, x_out) float64 128B 1.0 0.0 0.0 0.0 ... 0.0 0.0 1.0
 </span></code></pre></div></p>
 <h2 id="transformation-parameters">Transformation parameters</h2>
 <h3 id="affine-transformation-parameters">Affine transformation parameters</h3>
-<p><code>xarray.DataArray</code> containing parameters in the form of
-- a homogeneous transform matrix
-- of dimensionality (ndim+1, ndim+1)
-- datatype <code>float</code></p>
-<p>with axis labels
-- 't'
-- 'x_in'
-- 'x_out'</p>
+<p><code>xarray.DataArray</code> containing parameters in the form of</p>
+<ul>
+<li>a homogeneous transform matrix</li>
+<li>of shape (ndim+1, ndim+1)</li>
+<li>datatype <code>float</code></li>
+</ul>
+<p>with axis labels</p>
+<ul>
+<li>'t' (optional, one transform per timepoint; present in registration results)</li>
+<li>'x_in'</li>
+<li>'x_out'</li>
+</ul>
 <p>Example string representation:</p>
-<p><code>print(msims[0]['scale0/affine_manual'])</code>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>&lt;xarray.DataArray &#39;affine_manual&#39; (t: 1, x_in: 4, x_out: 4)&gt;
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>array([[[1., 0., 0., 0.],
-</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>        [0., 1., 0., 0.],
-</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>        [0., 0., 1., 0.],
-</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>        [0., 0., 0., 1.]]])
+<p><code>print(msims[0]['scale0/affine_metadata'])</code>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>&lt;xarray.DataArray &#39;affine_metadata&#39; (x_in: 4, x_out: 4)&gt; Size: 128B
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>array([[1., 0., 0., 0.],
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>       [0., 1., 0., 0.],
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>       [0., 0., 1., 0.],
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>       [0., 0., 0., 1.]])
 </span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>Coordinates:
-</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>  * t        (t) int64 0
-</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>Dimensions without coordinates: x_in, x_out
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>  * x_in     (x_in) &lt;U1 16B &#39;z&#39; &#39;y&#39; &#39;x&#39; &#39;1&#39;
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>  * x_out    (x_out) &lt;U1 16B &#39;z&#39; &#39;y&#39; &#39;x&#39; &#39;1&#39;
 </span></code></pre></div></p>
 
 

@@ -1256,18 +1256,18 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#spatial-image" class="md-nav__link">
+  <a href="#spatialimage-sim" class="md-nav__link">
     <span class="md-ellipsis">
-      spatial-image
+      SpatialImage (sim)
     </span>
   </a>
   
 </li>
         
           <li class="md-nav__item">
-  <a href="#multiscale-spatial-image" class="md-nav__link">
+  <a href="#multiscalespatialimage-msim" class="md-nav__link">
     <span class="md-ellipsis">
-      multiscale-spatial-image
+      MultiscaleSpatialImage (msim)
     </span>
   </a>
   
@@ -1689,18 +1689,18 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#spatial-image" class="md-nav__link">
+  <a href="#spatialimage-sim" class="md-nav__link">
     <span class="md-ellipsis">
-      spatial-image
+      SpatialImage (sim)
     </span>
   </a>
   
 </li>
         
           <li class="md-nav__item">
-  <a href="#multiscale-spatial-image" class="md-nav__link">
+  <a href="#multiscalespatialimage-msim" class="md-nav__link">
     <span class="md-ellipsis">
-      multiscale-spatial-image
+      MultiscaleSpatialImage (msim)
     </span>
   </a>
   
@@ -1821,28 +1821,24 @@
 <h1 id="implementation-details">Implementation details</h1>
 <h2 id="image-data-structures">(Image) data structures</h2>
 <h3 id="affine-transformations">Affine transformations</h3>
-<p>Affine transformations associated to an image / view are represented as <code>xarray.DataArray</code>s with dimensions (t, x_in, x_out), typically of shape (N_tps, ndim+1, ndim+1). There's one transform per timepoint.</p>
+<p>Affine transformations associated to an image / view are represented as <code>xarray.DataArray</code>s with dimensions (x_in, x_out) and shape (ndim+1, ndim+1). An optional leading dimension t holds one transform per timepoint, as in the results of <code>registration.register</code>.</p>
 <h3 id="in-memory-representation">In memory representation</h3>
-<h4 id="spatial-image"><a href="https://github.com/spatial-image/spatial-image">spatial-image</a></h4>
-<p>Subclasses <code>xarray.DataArray</code>, i.e. broadly speaking these are numpy/dask arrays with axis labels, coordinates and attributes. spatial-image is dask compatible for lazy loading and parallel processing.</p>
-<h4 id="multiscale-spatial-image"><a href="https://github.com/spatial-image/multiscale-spatial-image">multiscale-spatial-image</a></h4>
+<h4 id="spatialimage-sim"><code>SpatialImage</code> (sim)</h4>
+<p>An <code>xarray.DataArray</code>, i.e. broadly speaking a numpy-like array with axis labels, coordinates and attributes. The pixel data can be dask- or zarr-backed for lazy loading and parallel processing.</p>
+<h4 id="multiscalespatialimage-msim"><code>MultiscaleSpatialImage</code> (msim)</h4>
 <ul>
-<li><code>xarray.datatree</code> containing one <code>xarray.Dataset</code> per (hierarchical) spatial scale</li>
-<li>these are collections of <code>xarray.DataArray</code> which are called "data variables" and share coordinates.</li>
-<li>each scale contains a <code>spatial-image</code>s as a data variable named 'image'</li>
-<li>compatible with NGFF (github.com/ome/ngff)</li>
-<li>can be (de-)serialized to zarr</li>
-<li>also used by github.com/scverse/spatialdata</li>
+<li>an <code>xarray.DataTree</code> containing one <code>xarray.Dataset</code> per spatial scale (<code>scale0</code>, <code>scale1</code>, ...)</li>
+<li>datasets are collections of <code>xarray.DataArray</code>s which are called "data variables" and share coordinates</li>
+<li>each scale contains the pixel data as a data variable named 'image'</li>
+<li>can be (de-)serialized to zarr, and converted to and from OME-Zarr (without affine transformations)</li>
 </ul>
+<p>Both follow the conventions of <a href="https://github.com/spatial-image/spatial-image">spatial-image</a> and <a href="https://github.com/spatial-image/multiscale-spatial-image">multiscale-spatial-image</a>, but these packages are not required.</p>
 <h3 id="coordinate-systems">Coordinate systems</h3>
-<p>spatial-image, multiscale-spatial-image, as well as NGFF (as of 0.4.1), <a href="https://github.com/ome/ngff/issues/94#issuecomment-1656309977">do not yet support</a>:</p>
+<p>Affine transformations, which can differ between timepoints, are important for positioning views relatively to each other. They are not supported by spatial-image, multiscale-spatial-image or NGFF up to version 0.5 (see <a href="https://github.com/ome/ngff/issues/94#issuecomment-1656309977">this discussion</a>). Therefore, affine transformation parameters which transform the image into a coordinate system of a given name are attached to both:</p>
 <ul>
-<li>affine transformations</li>
-<li>different transformations for different timepoints.</li>
+<li><code>SpatialImage</code>: as key(name)/value pairs under the 'transforms' attribute</li>
+<li><code>MultiscaleSpatialImage</code>: to each scale as data variables, sharing the 't' coordinate with the associated image data variable if they have one. They are preserved when reading and writing zarr using <code>msi_utils.multiscale_spatial_image_from_zarr</code> and <code>msi_utils.multiscale_spatial_image_to_zarr</code>.</li>
 </ul>
-<p>However, affine transformations are important for positioning views relatively to each other. Therefore, <code>spatial-image</code> and <code>multiscale-spatial-image</code> are used with modifications. Specifically, affine transformation parameters which transform the image into a coordinate system of a given name are attached to both:
-- <code>spatial-image</code>: as key(name)/value pairs under a 'transform' attribute
-- <code>multiscale-spatial-image</code>: to each scale as data variables, sharing the 't' coordinate with the associated image data variable. This is compatible with reading and writing <code>multiscale_spatial_image.to_zarr()</code> and <code>datatree.open_zarr()</code>.</p>
 <p>In the code, coordinate systems are referred to as <em>transform_key</em> (TODO: find better name, e.g. <em>coordinate_system</em>).</p>
 <h2 id="registration">Registration</h2>
 <h3 id="overlap-graph">Overlap graph</h3>
@@ -1867,7 +1863,7 @@ params : list of xarrays, optional
 </code></pre></div>
 <p>Further fusion weights can be obtained by the weight calculation function specified in <code>fuse(..., weights_func=None, weights_func_kwargs=None)</code>. An example for such a function is <code>weights.content_based</code>, but custom weighting functions can also be passed. They always receive <code>transformed_views</code>, and optional inputs such as <code>blending_weights</code> and <code>params</code> are only passed when those parameters are part of the function signature.</p>
 <h3 id="content-based-fusion">Content based fusion</h3>
-<p>To improve multi-view fusion in the context of strongly scattering samples, <a href="https://preibischlab.mdc-berlin.de/assets/spim_congeal_2008.pdf">content-based fusion</a> turns out to be helpful. This fusion method is available in <code>multiview-stitcher</code> by using <code>multiview_stitcher.fusion.fuse(..., fusion_func=fusion.weighted_average_fusion, weights_method=weights.content_based)</code>.</p>
+<p>To improve multi-view fusion in the context of strongly scattering samples, <a href="https://preibischlab.mdc-berlin.de/assets/spim_congeal_2008.pdf">content-based fusion</a> turns out to be helpful. This fusion method is available in <code>multiview-stitcher</code> by using <code>multiview_stitcher.fusion.fuse(..., fusion_func=fusion.weighted_average_fusion, weights_func=weights.content_based)</code>.</p>
 
 
 

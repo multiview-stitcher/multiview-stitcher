@@ -1341,6 +1341,15 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#built-in-readers-for-further-file-formats" class="md-nav__link">
+    <span class="md-ellipsis">
+      Built-in readers for further file formats
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#further-file-formats" class="md-nav__link">
     <span class="md-ellipsis">
       Further file formats
@@ -1546,6 +1555,15 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#built-in-readers-for-further-file-formats" class="md-nav__link">
+    <span class="md-ellipsis">
+      Built-in readers for further file formats
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#further-file-formats" class="md-nav__link">
     <span class="md-ellipsis">
       Further file formats
@@ -1577,7 +1595,7 @@
 <p class="admonition-title">Note</p>
 <p><code>multiview-stitcher</code> works with any numpy-like input arrays. Therefore, as long as the data can be read into a numpy array, it can be used with <code>multiview-stitcher</code>.</p>
 </div>
-<p>For attaching metadata to arrays, multiview-stitcher works with <a href="https://github.com/spatial-image/spatial-image">SpatialImage</a> objects (with additional transform matrices attached). They can be constructed from Numpy, Dask or CuPy arrays as such:</p>
+<p>For attaching metadata to arrays, multiview-stitcher works with <code>SpatialImage</code> objects: <a href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html"><code>xarray.DataArray</code></a>s with spatial coordinates and additional transform matrices attached. They can be constructed from Numpy, Dask or CuPy arrays as such:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kn">from</span> <span class="nn">multiview_stitcher</span> <span class="kn">import</span> <span class="n">spatial_image_utils</span> <span class="k">as</span> <span class="n">si_utils</span>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="n">sim</span> <span class="o">=</span> <span class="n">si_utils</span><span class="o">.</span><span class="n">get_sim_from_array</span><span class="p">(</span>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    <span class="n">tile_array</span><span class="p">,</span>
@@ -1588,7 +1606,7 @@
 </span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>    <span class="n">c_coords</span><span class="o">=</span><span class="p">[</span><span class="s1">&#39;DAPI&#39;</span><span class="p">,</span> <span class="s1">&#39;GFP&#39;</span><span class="p">],</span>
 </span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a><span class="p">)</span>
 </span></code></pre></div>
-<p>A multiscale version of this object is represented by instances of <a href="https://github.com/spatial-image/multiscale-spatial-image">MultiscaleSpatialImage</a>, which can be created as such:</p>
+<p>A multiscale version of this object is represented by <code>MultiscaleSpatialImage</code> objects (<a href="https://docs.xarray.dev/en/stable/generated/xarray.DataTree.html"><code>xarray.DataTree</code></a>s with one node per resolution level), which can be created as such:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="kn">from</span> <span class="nn">multiview_stitcher</span> <span class="kn">import</span> <span class="n">msi_utils</span>
 </span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="n">msim</span> <span class="o">=</span> <span class="n">msi_utils</span><span class="o">.</span><span class="n">get_msim_from_sim</span><span class="p">(</span><span class="n">sim</span><span class="p">,</span> <span class="n">scale_factors</span><span class="o">=</span><span class="p">[</span><span class="mi">2</span><span class="p">,</span> <span class="mi">4</span><span class="p">])</span>
 </span></code></pre></div>
@@ -1598,10 +1616,42 @@
 <h2 id="ome-zarr">OME-Zarr</h2>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
-<p>NGFF 0.4 (the latest OME-Zarr standard) currently only supports translation transformations. Therefore, affine transformations cannot yet be stored in OME-Zarr files.</p>
+<p><code>multiview-stitcher</code> reads and writes OME-Zarr (NGFF) versions 0.4 and 0.5. These versions support scale and translation, but not affine transformations, which therefore are not stored in the OME-Zarr files.</p>
 </div>
-<p>Some support for reading and writing OME-Zarrs is provided by <a href="https://github.com/spatial-image/multiscale-spatial-image">multiscaleimage.MultiscaleImage</a>.</p>
-<p>Further, <code>multiview_stitcher.ngff_utils</code> provides some convenience functions for reading and writing OME-Zarrs using <a href="https://github.com/thewtex/ngff-zarr"><code>ngff-zarr</code></a>.</p>
+<p><code>multiview_stitcher.ngff_utils</code> provides convenience functions for reading and writing OME-Zarrs (<code>read_msim_from_ome_zarr</code>, <code>read_sim_from_ome_zarr</code> and <code>write_sim_to_ome_zarr</code>) using <a href="https://github.com/thewtex/ngff-zarr"><code>ngff-zarr</code></a>.</p>
+<h2 id="built-in-readers-for-further-file-formats">Built-in readers for further file formats</h2>
+<table>
+<thead>
+<tr>
+<th>Format</th>
+<th>Function</th>
+<th>Returns</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CZI, mosaic</td>
+<td><code>io.read_mosaic_into_sims</code></td>
+<td>One <code>SpatialImage</code> per tile</td>
+</tr>
+<tr>
+<td>CZI, multi-view light-sheet</td>
+<td><code>czi_utils.read_multiview_czi_into_sims</code></td>
+<td>One <code>SpatialImage</code> per view</td>
+</tr>
+<tr>
+<td>TIFF</td>
+<td><code>io.read_tif_into_msim</code></td>
+<td><code>MultiscaleSpatialImage</code></td>
+</tr>
+<tr>
+<td>Imaris (<code>.ims</code>)</td>
+<td><code>imaris_utils.read_imaris_into_msim</code></td>
+<td><code>MultiscaleSpatialImage</code></td>
+</tr>
+</tbody>
+</table>
+<p>Reading CZI and Imaris files requires <a href="../installation/#optional-dependencies">optional dependencies</a>.</p>
 <h2 id="further-file-formats">Further file formats</h2>
 <p><a href="https://github.com/bioio-devs/bioio"><code>bioio</code></a> is a very convenient library for reading a large variety of image files and it includes support for lazy loading. Here's example code of how to use <code>bioio</code> to load an image file into a tile compatible with <code>multiview-stitcher</code>:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="kn">from</span> <span class="nn">bioio</span> <span class="kn">import</span> <span class="n">BioImage</span>

@@ -214,6 +214,13 @@
 </a>
 </li>
 <li class="md-nav__item">
+<a class="md-nav__link" href="#fusion-methods">
+<span class="md-ellipsis">
+      Fusion methods
+    </span>
+</a>
+</li>
+<li class="md-nav__item">
 <a class="md-nav__link" href="#fusion-modes">
 <span class="md-ellipsis">
       Fusion modes
@@ -719,6 +726,13 @@
 </a>
 </li>
 <li class="md-nav__item">
+<a class="md-nav__link" href="#fusion-methods">
+<span class="md-ellipsis">
+      Fusion methods
+    </span>
+</a>
+</li>
+<li class="md-nav__item">
 <a class="md-nav__link" href="#fusion-modes">
 <span class="md-ellipsis">
       Fusion modes
@@ -789,8 +803,8 @@ inside your browser.</p>
    which Firefox and Safari do not implement yet.</li>
 <li>Choose how many Python web workers to start.</li>
 <li>
-<p>Press <strong>Load example</strong> for a generated 3D 2×2 tile dataset, or drop your
-   data onto the landing area:</p>
+<p>Press <strong>Load example</strong> and pick one of the generated 2×2 tile datasets
+   (2D, 3D or a 2D timelapse), or drop your data onto the landing area:</p>
 <ul>
 <li>a <strong>folder</strong> — either a single OME-Zarr, or a folder containing one
   OME-Zarr per tile. Several folders can be dropped together, in which case
@@ -804,7 +818,8 @@ inside your browser.</p>
 </ul>
 </li>
 <li>
-<p>Press <strong>Register</strong>, then <strong>Fuse (preview)</strong>.</p>
+<p>Press <strong>Register views</strong> in the <em>Register</em> tab, then <strong>Fuse preview</strong> in the
+   <em>Fuse</em> tab.</p>
 </li>
 </ol>
 <p>Dropping further folders or files <em>adds</em> their images to the views already
@@ -812,7 +827,7 @@ loaded, so a dataset can be assembled tile by tile from several places;
 dropping the same folder twice changes nothing. Registration and fusion show their progress in
 the header, and the compute workers start as soon as you pick how many to use
 rather than on the first action. Each view has an individual remove button, and
-<strong>Clear</strong> starts over. The viewer's layers always mirror the list, in the same
+<strong>Clear all</strong> starts over. The viewer's layers always mirror the list, in the same
 order and under the same names.</p>
 <p>The <code>transform_key</code> menu switches which coordinate system the loaded sources
 are shown in, e.g. from the positions stored in the file metadata
@@ -901,6 +916,10 @@ URLs it has never seen. Requests for a retired route are answered with
 <td><strong>Elastix</strong></td>
 <td>The same <a href="https://elastix.dev/">elastix</a> the desktop package uses, <a href="https://github.com/InsightSoftwareConsortium/ITKElastix">compiled to WebAssembly</a>. Recovers translation, rigid, similarity or affine transforms.</td>
 </tr>
+<tr>
+<td><strong>Stabilization</strong></td>
+<td>Registers each view with itself over time, removing the jitter of a timelapse while keeping the smooth part of its motion. Needs at least eight timepoints, and uses neither the registration graph nor the groupwise resolution.</td>
+</tr>
 </tbody>
 </table>
 <p>Elastix runs a translation stage first and hands its result to the transform
@@ -912,6 +931,10 @@ next to it.</p>
 first time a worker registers with it, then kept for the rest of the session;
 sessions that never select elastix never download it. The service worker
 fetches it once and shares it with every worker.</p>
+<h2 id="fusion-methods">Fusion methods</h2>
+<p>The <strong>Fuse</strong> tab offers <strong>weighted average</strong> (default), <strong>simple average</strong>,
+<strong>maximum intensity</strong> and <strong>first view</strong> fusion, see
+<a href="../built_in_methods_fusion/">Built-in fusion methods</a>.</p>
 <h2 id="fusion-modes">Fusion modes</h2>
 <table>
 <thead>
@@ -922,29 +945,28 @@ fetches it once and shares it with every worker.</p>
 </thead>
 <tbody>
 <tr>
-<td><strong>Fuse (preview)</strong></td>
+<td><strong>Fuse preview</strong></td>
 <td>A fused image is constructed lazily and opened in the viewer. Only the chunks you look at are ever computed, in parallel across the worker pool.</td>
 </tr>
 <tr>
 <td><strong>Fuse to OME-Zarr</strong></td>
-<td>The <code>fuse(..., output_zarr_url=...)</code> code path writes a multiscale OME-Zarr into a folder you choose.</td>
+<td>The <code>fuse(..., output_zarr_url=...)</code> code path writes a multiscale OME-Zarr into a folder you choose. Blocks are fused and written in parallel across the worker pool.</td>
 </tr>
 </tbody>
 </table>
 <h2 id="current-limitations">Current limitations</h2>
 <ul>
 <li>Chromium only, because of the File System Access API.</li>
-<li>Input is OME-Zarr, or <strong>uncompressed</strong> mosaic CZI. Compressed CZI (LZW, JPEG,
+<li>Input is OME-Zarr, or <strong>uncompressed</strong> CZI (mosaic or multi-view). Compressed CZI (LZW, JPEG,
   JPEG XR, ZSTD) cannot be decoded in the browser: that needs
   <a href="https://pypi.org/project/imagecodecs/">imagecodecs</a>, a C extension with no
   WebAssembly build. Other formats, e.g. TIFF, are not available yet.</li>
-<li>Registration offers phase correlation and elastix (see above); fusion uses
-  weighted averaging. Methods whose packages have no WebAssembly build - ANTsPy,
+<li>Only the registration and fusion methods listed above are offered: bead-based
+  registration, content-based weights and multi-view deconvolution are not
+  available in the app. Methods whose packages have no WebAssembly build - ANTsPy,
   and the <code>itk-elastix</code> bindings the desktop uses - are not available. Elastix
   is there through <code>itkwasm-elastix</code> instead.</li>
-<li>Fusing <strong>to disk</strong> runs on the session worker rather than the pool: several
-  workers writing into one mounted directory cannot be reconciled safely
-  today. Preview fusion and registration do use the whole pool.</li>
+<li>Stabilization runs on the session worker rather than the pool.</li>
 <li>Computation is single-threaded per worker; the parallelism comes from the
   number of workers you choose.</li>
 </ul>

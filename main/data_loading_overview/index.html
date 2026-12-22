@@ -1730,11 +1730,11 @@
 <hr />
 <h2 id="core-data-structures">Core data structures</h2>
 <h3 id="spatialimage-sim"><code>SpatialImage</code> (sim)</h3>
-<p>A <code>SpatialImage</code> is an <a href="https://docs.xarray.dev/en/stable/"><code>xarray.DataArray</code></a> subclass that carries image data together with pixel spacing, origin coordinates, and one or more named affine transforms (stored under <code>sim.attrs["transforms"]</code>). Dimensions follow the convention <code>(t, c, z, y, x)</code> — any subset is valid. Each named transform is addressed by its <code>transform_key</code>.</p>
+<p>A <code>SpatialImage</code> is an <a href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html"><code>xarray.DataArray</code></a> that carries image data together with pixel spacing, origin coordinates, and one or more named affine transforms (stored under <code>sim.attrs["transforms"]</code>). Dimensions follow the convention <code>(t, c, z, y, x)</code> — any subset is valid. Each named transform is addressed by its <code>transform_key</code>.</p>
 <h3 id="multiscalespatialimage-msim"><code>MultiscaleSpatialImage</code> (msim)</h3>
-<p>A <code>MultiscaleSpatialImage</code> is a <a href="https://datatree.readthedocs.io/"><code>DataTree</code></a> that wraps one or more resolution levels (<code>scale0</code>, <code>scale1</code>, …). Each scale contains:</p>
+<p>A <code>MultiscaleSpatialImage</code> is a <a href="https://docs.xarray.dev/en/stable/generated/xarray.DataTree.html"><code>xarray.DataTree</code></a> that wraps one or more resolution levels (<code>scale0</code>, <code>scale1</code>, …). Each scale contains:</p>
 <ul>
-<li>an <code>image</code> data variable — the pixel data as a (lazy) dask array</li>
+<li>an <code>image</code> data variable — the pixel data, lazily loaded (dask- or zarr-backed)</li>
 <li>one or more <strong>transform</strong> data variables — one per named coordinate system (<code>transform_key</code>)</li>
 </ul>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>DataTree(&#39;None&#39;, parent=None)
@@ -1843,7 +1843,7 @@ transform keys from the highest-resolution level to the coarser levels.</p>
 </tr>
 <tr>
 <td><code>affine</code></td>
-<td>Optional full affine matrix (overrides <code>scale</code>/<code>translation</code>). Useful for rotated or sheared tiles.</td>
+<td>Optional full affine matrix, applied on top of <code>scale</code>/<code>translation</code>. Useful for rotated or sheared tiles.</td>
 </tr>
 <tr>
 <td><code>transform_key</code></td>
@@ -1861,7 +1861,7 @@ transform keys from the highest-resolution level to the coarser levels.</p>
 </table>
 <div class="admonition note">
 <p class="admonition-title">Affine transforms for rotated tiles</p>
-<p>If our tiles are rotated or sheared (e.g. light-sheet multi-view data), pass the full homogeneous affine matrix via <code>affine=</code> instead of <code>scale</code> + <code>translation</code>. The matrix maps coordinates in "physical image coordinates" (scale/spacing and translation/origin already applied) to physical coordinates.</p>
+<p>If our tiles are rotated or sheared (e.g. light-sheet multi-view data), pass the full homogeneous affine matrix via <code>affine=</code>, in addition to <code>scale</code> (and <code>translation</code>, if any). The matrix maps "physical image coordinates" (scale/spacing and translation/origin already applied) to physical coordinates, so it should not contain the pixel spacing, nor an offset that is already given by <code>translation</code>.</p>
 </div>
 <h3 id="loading-directly-from-a-zarr-array">Loading directly from a Zarr array</h3>
 <p>If our data already lives in a plain Zarr array, we can pass that array directly to <code>si_utils.get_sim_from_array</code>:</p>
@@ -1947,7 +1947,7 @@ Set <code>array_backend="dask"</code> if we explicitly want Dask arrays instead.
 </div>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
-<p>OME-Zarr versions 0.4 and 0.5 do not store affine transforms, so the loaded image will have an identity transform set for the given <code>transform_key</code>. Set the correct tile/view transforms via <code>msi_utils.set_affine_transform</code> (or <code>si_utils.set_affine_transform</code> for <code>SpatialImage</code>) before registration or fusion.</p>
+<p>OME-Zarr versions 0.4 and 0.5 do not store affine transforms, so the loaded image will have an identity transform set for the given <code>transform_key</code>. Set the correct tile/view transforms via <code>msi_utils.set_affine_transform</code> (or <code>si_utils.set_sim_affine</code> for <code>SpatialImage</code>) before registration or fusion.</p>
 </div>
 <hr />
 <h2 id="reading-tiles-from-ome-tiff">Reading tiles from OME-TIFF</h2>
