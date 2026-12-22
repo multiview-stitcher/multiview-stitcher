@@ -103,11 +103,8 @@ def test_pairwise_reg_against_sample_gt(pairwise_reg_func):
     )
     tolerance = 1.5
 
-    # ANTsPy and ITKElastix can land on slightly different local optima here.
-    if pairwise_reg_func not in [
-        registration.registration_ANTsPy,
-        registration.registration_ITKElastix,
-    ]:
+    # ITKElastix can land on a slightly different local optimum here.
+    if pairwise_reg_func != registration.registration_ITKElastix:
         # assert offset
         assert np.allclose(
             p["transform"].sel(t=0, x_in=["y", "x"], x_out="1") - gt_shift,
@@ -161,11 +158,8 @@ def test_pairwise_reg_against_sample_gt(pairwise_reg_func):
         ]
         rel_pos = ctrl_pts_t[0] - ctrl_pts_t[1]
 
-        # ANTsPy and ITKElastix can land on slightly different local optima here.
-        if pairwise_reg_func not in [
-            registration.registration_ANTsPy,
-            registration.registration_ITKElastix,
-        ]:
+        # ITKElastix can land on a slightly different local optimum here.
+        if pairwise_reg_func != registration.registration_ITKElastix:
             # assert offset
             assert np.allclose(
                 rel_pos,
@@ -330,14 +324,14 @@ def test_pairwise_reg_against_artificial_gt(
     p = pd.compute()
 
     ## compare reg result with ground truth
-    if pairwise_reg_func not in [
-        registration.registration_ANTsPy,
-        registration.registration_ITKElastix,
-    ]:
+    if pairwise_reg_func != registration.registration_ITKElastix:
         assert np.allclose(
             p["transform"].sel(t=0),
             affine,
-            atol=0.1,
+            # ANTs results vary slightly between runs
+            atol=0.3
+            if pairwise_reg_func == registration.registration_ANTsPy
+            else 0.1,
         )
 
 
