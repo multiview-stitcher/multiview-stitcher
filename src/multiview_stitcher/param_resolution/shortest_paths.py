@@ -28,11 +28,17 @@ def groupwise_resolution_shortest_paths(g_reg, reference_view=None):
 
     # use quality as weight in shortest path (mean over tp currently)
     # make sure that quality is non-negative (shortest path algo requires this)
-    quality_min = np.min([g_reg.edges[e]["quality"] for e in g_reg.edges])
+    # The weights are plain floats. The quality of an edge is an xarray
+    # object (it has a time axis) and so is its mean; with such weights
+    # every sum and comparison of the shortest path search creates xarray
+    # objects.
+    quality_min = float(
+        np.min([g_reg.edges[e]["quality"] for e in g_reg.edges])
+    )
     for e in g_reg.edges:
         g_reg.edges[e]["quality_mean"] = np.mean(g_reg.edges[e]["quality"])
         g_reg.edges[e]["quality_mean_inv"] = 1 / (
-            (g_reg.edges[e]["quality_mean"] - quality_min) + 0.5
+            (float(g_reg.edges[e]["quality_mean"]) - quality_min) + 0.5
         )
 
     # get directed graph and invert transforms along edges
@@ -54,13 +60,17 @@ def groupwise_resolution_shortest_paths(g_reg, reference_view=None):
             subgraph, weight_key="quality"
         )
 
-    # get shortest paths to ref_node
-    paths = {
-        n: nx.shortest_path(
-            subgraph, target=n, source=ref_node, weight="quality_mean_inv"
-        )
-        for n in subgraph.nodes
-    }
+    # get shortest paths to ref_node. One search from ref_node finds the
+    # paths to all nodes, and these paths form a tree: the path to a node
+    # is the path to its predecessor plus one edge.
+    paths = nx.single_source_dijkstra_path(
+        subgraph, ref_node, weight="quality_mean_inv"
+    )
+
+    # Transforms concatenated along the path from ref_node to each node.
+    # Each is the one of its predecessor plus one edge, so it is computed
+    # once per node instead of once per node on every path through it.
+    path_params_per_node = {ref_node: param_utils.identity_transform(ndim)}
 
     # Track edges that contribute to any shortest path.
     used_edges = set()
@@ -75,15 +85,16 @@ def groupwise_resolution_shortest_paths(g_reg, reference_view=None):
         for pair in path_pairs:
             used_edges.add(tuple(sorted(pair)))
 
-        path_params = param_utils.identity_transform(ndim)
-
         for pair in path_pairs:
-            path_params = param_utils.rebase_affine(
-                g_reg_di.edges[(pair[0], pair[1])]["transform"],
-                path_params,
-            )
+            if pair[1] not in path_params_per_node:
+                path_params_per_node[pair[1]] = param_utils.rebase_affine(
+                    g_reg_di.edges[(pair[0], pair[1])]["transform"],
+                    path_params_per_node[pair[0]],
+                )
 
-        node_transforms[n] = param_utils.invert_xparams(path_params)
+        node_transforms[n] = param_utils.invert_xparams(
+            path_params_per_node[n]
+        )
 
     # homogenize dims and coords in node_transforms
     # e.g. if some node's params are missing 't' dimension, add it
