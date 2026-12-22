@@ -1,0 +1,16 @@
+{
+  "wheel": "multiview_stitcher-0.1.67.dev6+g66243ebdd-py3-none-any.whl",
+  "sha256": "5feb642b6c8e0c76f4e6ca56cfb61b2dceeb37555bda2006f70c7a74f9c40f30",
+  "build": "c1888af4955f",
+  "pyodide_lock": "pyodide-lock.json",
+  "size": 2419151,
+  "pyodide_version": "314.0.4",
+  "browser_dependencies": [
+    "dask[array]!=2025.11.0",
+    "dask-image",
+    "ngff-zarr<0.44",
+    "czifile==2019.7.2.3",
+    "tifffile",
+    "itkwasm-elastix"
+  ]
+}
