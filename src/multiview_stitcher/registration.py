@@ -2549,7 +2549,9 @@ def register(
         Named point set to use for marker-aware pairwise registration functions.
     prefilter_markers : bool, optional
         If True, restrict markers to each pairwise overlap before marker-based
-        pairwise registration. By default False.
+        pairwise registration. The overlap is determined by the initial
+        transforms and extended by ``overlap_tolerance``, which should cover the
+        expected misalignment to not lose markers. By default False.
     new_transform_key : str, optional
         If set, the registration result will be registered as a new extrinsic
         coordinate system in the input views (with the given name), by default None

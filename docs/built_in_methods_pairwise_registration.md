@@ -82,7 +82,13 @@ pairwise_reg_func_kwargs={
 - Keep `ransac_max_error` several times smaller than `search_radius`. Otherwise
   wrong matches can pass as inliers; a warning is shown in this case.
 - `prefilter_markers=True` in `register` ignores points outside of the overlap,
-  which saves time.
+  which saves time. The overlap is the one predicted by the initial transforms,
+  so matching points close to its border can be lost. To keep them, also set
+  `overlap_tolerance` to at least `search_radius`, which extends the overlap.
+- `overlap_tolerance` does not replace `search_radius`: it determines which
+  points are considered, while `search_radius` determines which of them can be
+  matched to each other. Note that `overlap_tolerance` can also add pairs of
+  views to register, as it applies to finding overlapping views, too.
 - If too few correspondences are found, the error message states at which step
   they were lost and which parameters to change.
 
