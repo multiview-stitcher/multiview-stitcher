@@ -22,8 +22,8 @@ Open the browser app
    needs the [File System Access API](https://developer.mozilla.org/en-US/docs/Web/API/File_System_API),
    which Firefox and Safari do not implement yet.
 2. Choose how many Python web workers to start.
-3. Press **Load example** for a generated 3D 2&times;2 tile dataset, or drop your
-   data onto the landing area:
+3. Press **Load example** and pick one of the generated 2&times;2 tile datasets
+   (2D, 3D or a 2D timelapse), or drop your data onto the landing area:
 
     - a **folder** &mdash; either a single OME-Zarr, or a folder containing one
       OME-Zarr per tile. Several folders can be dropped together, in which case
@@ -35,14 +35,15 @@ Open the browser app
       (one, several, or all); each chosen scene's tiles become views, placed
       at the stage positions the file recorded.
 
-4. Press **Register**, then **Fuse (preview)**.
+4. Press **Register views** in the *Register* tab, then **Fuse preview** in the
+   *Fuse* tab.
 
 Dropping further folders or files *adds* their images to the views already
 loaded, so a dataset can be assembled tile by tile from several places;
 dropping the same folder twice changes nothing. Registration and fusion show their progress in
 the header, and the compute workers start as soon as you pick how many to use
 rather than on the first action. Each view has an individual remove button, and
-**Clear** starts over. The viewer's layers always mirror the list, in the same
+**Clear all** starts over. The viewer's layers always mirror the list, in the same
 order and under the same names.
 
 The `transform_key` menu switches which coordinate system the loaded sources
@@ -133,6 +134,7 @@ Under **Registration &rarr; Advanced &rarr; Pairwise reg**:
 | --- | --- |
 | **Phase correlation** (default) | Finds a translation per pair. Fast, and enough for most tiled acquisitions. |
 | **Elastix** | The same [elastix](https://elastix.dev/) the desktop package uses, [compiled to WebAssembly](https://github.com/InsightSoftwareConsortium/ITKElastix). Recovers translation, rigid, similarity or affine transforms. |
+| **Stabilization** | Registers each view with itself over time, removing the jitter of a timelapse while keeping the smooth part of its motion. Needs at least eight timepoints, and uses neither the registration graph nor the groupwise resolution. |
 
 Elastix runs a translation stage first and hands its result to the transform
 type you choose, which is also applied to the groupwise resolution &mdash; a
@@ -145,27 +147,32 @@ first time a worker registers with it, then kept for the rest of the session;
 sessions that never select elastix never download it. The service worker
 fetches it once and shares it with every worker.
 
+## Fusion methods
+
+The **Fuse** tab offers **weighted average** (default), **simple average**,
+**maximum intensity** and **first view** fusion, see
+[Built-in fusion methods](built_in_methods_fusion.md).
+
 ## Fusion modes
 
 | Mode | What happens |
 | --- | --- |
-| **Fuse (preview)** | A fused image is constructed lazily and opened in the viewer. Only the chunks you look at are ever computed, in parallel across the worker pool. |
-| **Fuse to OME-Zarr** | The `fuse(..., output_zarr_url=...)` code path writes a multiscale OME-Zarr into a folder you choose. |
+| **Fuse preview** | A fused image is constructed lazily and opened in the viewer. Only the chunks you look at are ever computed, in parallel across the worker pool. |
+| **Fuse to OME-Zarr** | The `fuse(..., output_zarr_url=...)` code path writes a multiscale OME-Zarr into a folder you choose. Blocks are fused and written in parallel across the worker pool. |
 
 ## Current limitations
 
 - Chromium only, because of the File System Access API.
-- Input is OME-Zarr, or **uncompressed** mosaic CZI. Compressed CZI (LZW, JPEG,
+- Input is OME-Zarr, or **uncompressed** CZI (mosaic or multi-view). Compressed CZI (LZW, JPEG,
   JPEG XR, ZSTD) cannot be decoded in the browser: that needs
   [imagecodecs](https://pypi.org/project/imagecodecs/), a C extension with no
   WebAssembly build. Other formats, e.g. TIFF, are not available yet.
-- Registration offers phase correlation and elastix (see above); fusion uses
-  weighted averaging. Methods whose packages have no WebAssembly build - ANTsPy,
+- Only the registration and fusion methods listed above are offered: bead-based
+  registration, content-based weights and multi-view deconvolution are not
+  available in the app. Methods whose packages have no WebAssembly build - ANTsPy,
   and the `itk-elastix` bindings the desktop uses - are not available. Elastix
   is there through `itkwasm-elastix` instead.
-- Fusing **to disk** runs on the session worker rather than the pool: several
-  workers writing into one mounted directory cannot be reconciled safely
-  today. Preview fusion and registration do use the whole pool.
+- Stabilization runs on the session worker rather than the pool.
 - Computation is single-threaded per worker; the parallelism comes from the
   number of workers you choose.
 

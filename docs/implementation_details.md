@@ -4,31 +4,29 @@
 
 ### Affine transformations
 
-Affine transformations associated to an image / view are represented as `xarray.DataArray`s with dimensions (t, x_in, x_out), typically of shape (N_tps, ndim+1, ndim+1). There's one transform per timepoint.
+Affine transformations associated to an image / view are represented as `xarray.DataArray`s with dimensions (x_in, x_out) and shape (ndim+1, ndim+1). An optional leading dimension t holds one transform per timepoint, as in the results of `registration.register`.
 
 ### In memory representation
 
-####[spatial-image](https://github.com/spatial-image/spatial-image)
-Subclasses `xarray.DataArray`, i.e. broadly speaking these are numpy/dask arrays with axis labels, coordinates and attributes. spatial-image is dask compatible for lazy loading and parallel processing.
+#### `SpatialImage` (sim)
 
-#### [multiscale-spatial-image](https://github.com/spatial-image/multiscale-spatial-image)
-  - `xarray.datatree` containing one `xarray.Dataset` per (hierarchical) spatial scale
-  -  these are collections of `xarray.DataArray` which are called "data variables" and share coordinates.
-  - each scale contains a `spatial-image`s as a data variable named 'image'
-  - compatible with NGFF (github.com/ome/ngff)
-  - can be (de-)serialized to zarr
-  - also used by github.com/scverse/spatialdata
+An `xarray.DataArray`, i.e. broadly speaking a numpy-like array with axis labels, coordinates and attributes. The pixel data can be dask- or zarr-backed for lazy loading and parallel processing.
+
+#### `MultiscaleSpatialImage` (msim)
+
+  - an `xarray.DataTree` containing one `xarray.Dataset` per spatial scale (`scale0`, `scale1`, ...)
+  - datasets are collections of `xarray.DataArray`s which are called "data variables" and share coordinates
+  - each scale contains the pixel data as a data variable named 'image'
+  - can be (de-)serialized to zarr, and converted to and from OME-Zarr (without affine transformations)
+
+Both follow the conventions of [spatial-image](https://github.com/spatial-image/spatial-image) and [multiscale-spatial-image](https://github.com/spatial-image/multiscale-spatial-image), but these packages are not required.
 
 ### Coordinate systems
 
-spatial-image, multiscale-spatial-image, as well as NGFF (as of 0.4.1), [do not yet support](https://github.com/ome/ngff/issues/94#issuecomment-1656309977):
+Affine transformations, which can differ between timepoints, are important for positioning views relatively to each other. They are not supported by spatial-image, multiscale-spatial-image or NGFF up to version 0.5 (see [this discussion](https://github.com/ome/ngff/issues/94#issuecomment-1656309977)). Therefore, affine transformation parameters which transform the image into a coordinate system of a given name are attached to both:
 
-- affine transformations
-- different transformations for different timepoints.
-
-However, affine transformations are important for positioning views relatively to each other. Therefore, `spatial-image` and `multiscale-spatial-image` are used with modifications. Specifically, affine transformation parameters which transform the image into a coordinate system of a given name are attached to both:
-- `spatial-image`: as key(name)/value pairs under a 'transform' attribute
-- `multiscale-spatial-image`: to each scale as data variables, sharing the 't' coordinate with the associated image data variable. This is compatible with reading and writing `multiscale_spatial_image.to_zarr()` and `datatree.open_zarr()`.
+- `SpatialImage`: as key(name)/value pairs under the 'transforms' attribute
+- `MultiscaleSpatialImage`: to each scale as data variables, sharing the 't' coordinate with the associated image data variable if they have one. They are preserved when reading and writing zarr using `msi_utils.multiscale_spatial_image_from_zarr` and `msi_utils.multiscale_spatial_image_to_zarr`.
 
 In the code, coordinate systems are referred to as *transform_key* (TODO: find better name, e.g. *coordinate_system*).
 
@@ -69,4 +67,4 @@ Further fusion weights can be obtained by the weight calculation function specif
 
 ### Content based fusion
 
-To improve multi-view fusion in the context of strongly scattering samples, [content-based fusion](https://preibischlab.mdc-berlin.de/assets/spim_congeal_2008.pdf) turns out to be helpful. This fusion method is available in `multiview-stitcher` by using `multiview_stitcher.fusion.fuse(..., fusion_func=fusion.weighted_average_fusion, weights_method=weights.content_based)`.
+To improve multi-view fusion in the context of strongly scattering samples, [content-based fusion](https://preibischlab.mdc-berlin.de/assets/spim_congeal_2008.pdf) turns out to be helpful. This fusion method is available in `multiview-stitcher` by using `multiview_stitcher.fusion.fuse(..., fusion_func=fusion.weighted_average_fusion, weights_func=weights.content_based)`.

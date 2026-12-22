@@ -42,7 +42,7 @@ ome_zarr_paths = [f"/tmp/ome_zarr_{isim}.zarr"
     for isim in range(len(sims))]
 
 sims = [ngff_utils.write_sim_to_ome_zarr(sim, path)
-    for zip(path, ome_zarr_paths)]
+    for sim, path in zip(sims, ome_zarr_paths)]
 
 # view transform_key "registered" using neuroglancer
 vis_utils.view_neuroglancer(
